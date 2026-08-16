@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CAIA Software Factory — Idea Wizard</title>
+<style>
+  :root{
+    --bg: #07090c;
+    --panel: #0f1419;
+    --panel-alt: #131a21;
+    --panel-raised: #161e26;
+    --border: #1e2830;
+    --border-soft: #171f27;
+    --text: #dbe4ea;
+    --text-dim: #7f8e99;
+    --text-faint: #566169;
+    --accent: #33d6c0;
+    --accent-soft: rgba(51, 214, 192, 0.12);
+    --accent-strong: #5ff2db;
+    --cyan: #38bdf8;
+    --green: #3ddc97;
+    --red: #f0616d;
+    --amber: #e8b463;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --radius: 8px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    background-image:
+      radial-gradient(circle at 10% 0%, rgba(51, 214, 192, 0.05), transparent 40%),
+      radial-gradient(circle at 90% 10%, rgba(56, 189, 248, 0.04), transparent 45%);
+    min-height: 100vh;
+  }
+
+  .app {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 28px 32px 100px;
+  }
+
+  /* ---------- Header ---------- */
+  .header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 20px;
+    margin-bottom: 26px;
+  }
+
+  .header h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: 0.2px;
+    color: #f2f6f8;
+  }
+
+  .header .subtitle {
+    margin: 6px 0 0;
+    font-size: 12.5px;
+    color: var(--text-dim);
+    letter-spacing: 0.2px;
+  }
+
+  .badge {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--accent);
+    border: 1px solid rgba(51, 214, 192, 0.35);
+    background: var(--accent-soft);
+    padding: 5px 10px;
+    border-radius: 999px;
+    letter-spacing: 0.5px;
+    height: fit-content;
+    white-space: nowrap;
+  }
+
+  /* ---------- Layout ---------- */
+  .layout {
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    gap: 24px;
+    align-items: start;
+  }
+
+  /* ---------- Sidebar ---------- */
+  .sidebar {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    position: sticky;
+    top: 20px;
+  }
+
+  .sidebar h2 {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-dim);
+    margin: 0 0 12px;
+    font-weight: 600;
+  }
+
+  .runs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 560px;
+    overflow-y: auto;
+  }
+
+  .run-item {
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 9px 10px;
+    cursor: pointer;
+    color: var(--text);
+    transition: background 0.12s ease, border-color 0.12s ease;
+    width: 100%;
+  }
+
+  .run-item:hover {
+    background: var(--panel-alt);
+    border-color: var(--border);
+  }
+
+  .run-item.active {
+    background: var(--accent-soft);
+    border-color: rgba(51, 214, 192, 0.35);
+  }
+
+  .run-item .run-idea {
+    font-size: 12.5px;
+    line-height: 1.4;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin-bottom: 5px;
+  }
+
+  .run-item .run-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-faint);
+  }
+
+  .run-status-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 5px;
+  }
+  .run-status-dot.running { background: var(--cyan); box-shadow: 0 0 6px rgba(56,189,248,0.7); }
+  .run-status-dot.succeeded { background: var(--green); }
+  .run-status-dot.failed { background: var(--red); }
+
+  .runs-empty {
+    color: var(--text-faint);
+    font-size: 12px;
+    padding: 8px 2px;
+  }
+
+  /* ---------- Main ---------- */
+  .main { min-width: 0; }
+
+  .input-section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px;
+    margin-bottom: 22px;
+  }
+
+  textarea#ideaInput {
+    width: 100%;
+    min-height: 96px;
+    resize: vertical;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    line-height: 1.5;
+    padding: 12px 14px;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+
+  textarea#ideaInput:focus {
+    border-color: rgba(51, 214, 192, 0.5);
+  }
+
+  textarea#ideaInput::placeholder { color: var(--text-faint); }
+
+  .input-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 12px;
+  }
+
+  .input-hint {
+    font-size: 11px;
+    color: var(--text-faint);
+    font-family: var(--mono);
+  }
+
+  button#runBtn {
+    background: linear-gradient(180deg, #3ee3cc, #26b8a3);
+    color: #05130f;
+    border: none;
+    font-weight: 650;
+    font-size: 13px;
+    padding: 10px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+    letter-spacing: 0.2px;
+    transition: filter 0.12s ease, transform 0.05s ease;
+  }
+
+  button#runBtn:hover:not(:disabled) { filter: brightness(1.08); }
+  button#runBtn:active:not(:disabled) { transform: translateY(1px); }
+
+  button#runBtn:disabled {
+    background: var(--panel-raised);
+    color: var(--text-faint);
+    cursor: not-allowed;
+  }
+
+  .error-banner {
+    display: none;
+    background: rgba(240, 97, 109, 0.1);
+    border: 1px solid rgba(240, 97, 109, 0.4);
+    color: #ffb3b8;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    margin-top: 12px;
+  }
+  .error-banner.show { display: block; }
+
+  /* ---------- Pipeline rail ---------- */
+  .pipeline-rail {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 20px 8px;
+  }
+
+  .pipeline-rail-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-dim);
+    margin: 0 0 16px;
+    font-weight: 600;
+  }
+
+  .step-card {
+    display: flex;
+    gap: 14px;
+    position: relative;
+    padding-bottom: 22px;
+  }
+
+  .step-track {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 24px;
+    flex-shrink: 0;
+  }
+
+  .step-connector {
+    width: 2px;
+    flex: 1;
+    min-height: 8px;
+    background: var(--border);
+    transition: background 0.4s ease;
+  }
+  .step-card:first-child .step-connector.top { background: transparent; }
+  .step-connector.filled { background: var(--accent); }
+
+  .step-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin: 3px 0;
+  }
+
+  .icon-pending {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid var(--text-faint);
+  }
+
+  .icon-running {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid rgba(56, 189, 248, 0.25);
+    border-top-color: var(--cyan);
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .icon-succeeded {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(61, 220, 151, 0.15);
+    color: var(--green);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .icon-failed {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(240, 97, 109, 0.15);
+    color: var(--red);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .step-body {
+    flex: 1;
+    min-width: 0;
+    padding-top: 1px;
+  }
+
+  .step-head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .step-code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--accent);
+    letter-spacing: 0.3px;
+  }
+
+  .step-name {
+    font-size: 13.5px;
+    font-weight: 560;
+    color: var(--text);
+  }
+
+  .step-elapsed {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .step-card.status-running .step-name { color: var(--cyan); }
+  .step-card.status-failed .step-name { color: #ff9aa2; }
+  .step-card.status-succeeded .step-name { color: var(--text); }
+
+  .step-links {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+
+  .pill-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-decoration: none;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    letter-spacing: 0.2px;
+    transition: filter 0.12s ease;
+  }
+  .pill-link:hover { filter: brightness(1.15); }
+
+  .pill-jira {
+    background: rgba(56, 189, 248, 0.12);
+    color: #7fd4fb;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+
+  .pill-pr {
+    background: rgba(51, 214, 192, 0.12);
+    color: var(--accent-strong);
+    border: 1px solid rgba(51, 214, 192, 0.35);
+  }
+
+  .artifact-toggle {
+    background: none;
+    border: none;
+    color: var(--text-faint);
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+    padding: 8px 0 2px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .artifact-toggle:hover { color: var(--accent); }
+
+  .artifact-json {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+    background: var(--panel-alt);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    padding: 12px 14px;
+    margin: 6px 0 0;
+    overflow-x: auto;
+    white-space: pre;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .json-key { color: #7fd4fb; }
+  .json-string { color: #a9dcc5; }
+  .json-number { color: #e8b463; }
+  .json-bool { color: #c9a4f2; }
+  .json-null { color: var(--text-faint); }
+
+  .step-error {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #ff9aa2;
+    font-family: var(--mono);
+    background: rgba(240, 97, 109, 0.08);
+    border: 1px solid rgba(240, 97, 109, 0.25);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+
+  /* ---------- Footer status bar ---------- */
+  .status-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(10, 14, 18, 0.92);
+    backdrop-filter: blur(8px);
+    border-top: 1px solid var(--border);
+    padding: 10px 32px;
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-dim);
+    z-index: 20;
+  }
+
+  .status-bar .sb-item { display: flex; align-items: center; gap: 6px; }
+  .status-bar .sb-label { color: var(--text-faint); }
+  .status-bar .sb-value { color: var(--text); }
+  .status-bar .sb-value.status-running { color: var(--cyan); }
+  .status-bar .sb-value.status-succeeded { color: var(--green); }
+  .status-bar .sb-value.status-failed { color: var(--red); }
+  .status-bar .sb-spacer { flex: 1; }
+
+  /* ---------- Scrollbars ---------- */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #22303a; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #2c3e4a; }
+
+  /* ---------- Mobile ---------- */
+  @media (max-width: 900px) {
+    .app { padding: 18px 16px 90px; }
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { position: static; }
+    .header { flex-direction: column; gap: 10px; }
+    .status-bar { flex-wrap: wrap; gap: 10px 18px; padding: 10px 16px; }
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-left">
+        <h1>CAIA Software Factory</h1>
+        <p class="subtitle">Thin Vertical Slice — 9 microfactories, idea to PR</p>
+      </div>
+      <div class="badge">STOL-1036</div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <h2>Previous runs</h2>
+        <div class="runs-list" id="runsList">
+          <div class="runs-empty">Loading…</div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <section class="input-section">
+          <textarea id="ideaInput" placeholder="Describe your product idea…"></textarea>
+          <div class="input-row">
+            <span class="input-hint">POST /api/runs → SSE /api/runs/&#123;id&#125;/events</span>
+            <button id="runBtn">Run the factory</button>
+          </div>
+          <div class="error-banner" id="errorBanner"></div>
+        </section>
+
+        <section class="pipeline-rail">
+          <p class="pipeline-rail-title">Pipeline</p>
+          <div id="pipelineRail"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <footer class="status-bar" id="statusBar">
+    <div class="sb-item">
+      <span class="sb-label">status</span>
+      <span class="sb-value" id="footerStatus">idle</span>
+    </div>
+    <div class="sb-item">
+      <span class="sb-label">elapsed</span>
+      <span class="sb-value" id="footerElapsed">—</span>
+    </div>
+    <div class="sb-spacer"></div>
+    <div class="sb-item">
+      <span class="sb-label">run_id</span>
+      <span class="sb-value" id="footerRunId">—</span>
+    </div>
+  </footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var FACTORIES = [
+    { code: "SF-00",  name: "Vision Intake" },
+    { code: "SF-06",  name: "Feasibility Score" },
+    { code: "SF-65",  name: "Bounded-Context Modelling" },
+    { code: "SF-71",  name: "Component Specification" },
+    { code: "SF-82",  name: "Code Implementation" },
+    { code: "SF-91",  name: "Commit & PR" },
+    { code: "SF-93",  name: "CI Validation" },
+    { code: "SF-98",  name: "Functional Browser Check" },
+    { code: "SF-104", name: "Defect Triage" }
+  ];
+
+  var pipelineRail = document.getElementById("pipelineRail");
+  var runsListEl = document.getElementById("runsList");
+  var ideaInput = document.getElementById("ideaInput");
+  var runBtn = document.getElementById("runBtn");
+  var errorBanner = document.getElementById("errorBanner");
+  var footerStatus = document.getElementById("footerStatus");
+  var footerElapsed = document.getElementById("footerElapsed");
+  var footerRunId = document.getElementById("footerRunId");
+
+  var stepState = {};          // code -> { status, startedAt, finishedAt, artifact, error }
+  var currentRunId = null;
+  var currentSource = null;    // EventSource
+  var pollTimer = null;
+  var tickTimer = null;
+  var runStartedAt = null;
+  var runFinishedAt = null;
+  var isHistorical = false;
+
+  // ---------- utils ----------
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function highlightJson(obj) {
+    var json;
+    try {
+      json = JSON.stringify(obj, null, 2);
+    } catch (e) {
+      json = String(obj);
+    }
+    if (json === undefined) json = "null";
+    var escaped = escapeHtml(json);
+    return escaped.replace(
+      /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false)\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g,
+      function (match) {
+        var cls = "json-number";
+        if (/^"/.test(match)) {
+          cls = /:$/.test(match) ? "json-key" : "json-string";
+        } else if (/true|false/.test(match)) {
+          cls = "json-bool";
+        } else if (/null/.test(match)) {
+          cls = "json-null";
+        }
+        return '<span class="' + cls + '">' + match + "</span>";
+      }
+    );
+  }
+
+  function fmtElapsed(seconds) {
+    if (seconds === null || seconds === undefined || isNaN(seconds)) return "—";
+    seconds = Math.max(0, Math.floor(seconds));
+    var m = Math.floor(seconds / 60);
+    var s = seconds % 60;
+    if (m > 0) return m + "m " + (s < 10 ? "0" + s : s) + "s";
+    return s + "s";
+  }
+
+  function parseTs(v) {
+    if (!v) return null;
+    var t = Date.parse(v);
+    return isNaN(t) ? null : t;
+  }
+
+  function showError(msg) {
+    errorBanner.textContent = msg;
+    errorBanner.classList.add("show");
+  }
+  function clearError() {
+    errorBanner.textContent = "";
+    errorBanner.classList.remove("show");
+  }
+
+  // pull a plausible artifact object out of a step / event payload
+  function extractArtifact(obj) {
+    if (!obj) return null;
+    if (obj.artifact) return obj.artifact;
+    if (obj.event && obj.event.data && obj.event.data.artifact) return obj.event.data.artifact;
+    if (obj.data && obj.data.artifact) return obj.data.artifact;
+    return null;
+  }
+
+  function findJiraUrl(artifact) {
+    if (!artifact || typeof artifact !== "object") return null;
+    if (artifact.jira) {
+      if (typeof artifact.jira === "string") return artifact.jira;
+      if (artifact.jira.url) return artifact.jira.url;
+    }
+    if (artifact.jira_url) return artifact.jira_url;
+    if (artifact.issue && artifact.issue.url) return artifact.issue.url;
+    return null;
+  }
+
+  function findPrUrl(artifact) {
+    if (!artifact || typeof artifact !== "object") return null;
+    if (artifact.pr_url) return artifact.pr_url;
+    if (artifact.pr && artifact.pr.url) return artifact.pr.url;
+    if (artifact.github && artifact.github.pr_url) return artifact.github.pr_url;
+    if (artifact.pull_request && artifact.pull_request.url) return artifact.pull_request.url;
+    return null;
+  }
+
+  // ---------- pipeline DOM (built once) ----------
+
+  function buildPipeline() {
+    pipelineRail.innerHTML = "";
+    FACTORIES.forEach(function (f, idx) {
+      var card = document.createElement("div");
+      card.className = "step-card status-pending";
+      card.id = "step-" + f.code;
+
+      card.innerHTML =
+        '<div class="step-track">' +
+          '<div class="step-connector top' + (idx === 0 ? "" : "") + '"></div>' +
+          '<div class="step-icon" id="icon-' + f.code + '"><span class="icon-pending"></span></div>' +
+          '<div class="step-connector bottom' + (idx === FACTORIES.length - 1 ? " last" : "") + '"></div>' +
+        "</div>" +
+        '<div class="step-body">' +
+          '<div class="step-head">' +
+            '<span class="step-code">' + f.code + "</span>" +
+            '<span class="step-name">' + f.name + "</span>" +
+            '<span class="step-elapsed" id="elapsed-' + f.code + '">—</span>' +
+          "</div>" +
+          '<div class="step-links" id="links-' + f.code + '"></div>' +
+          '<div id="error-' + f.code + '"></div>' +
+          '<button class="artifact-toggle" id="toggle-' + f.code + '" hidden>▸ artifact</button>' +
+          '<pre class="artifact-json" id="artifact-' + f.code + '" hidden></pre>' +
+        "</div>";
+
+      pipelineRail.appendChild(card);
+    });
+
+    // last card's bottom connector collapses visually
+    var lastConn = pipelineRail.querySelector(".step-card:last-child .step-connector.bottom");
+    if (lastConn) lastConn.style.background = "transparent";
+
+    FACTORIES.forEach(function (f) {
+      var toggle = document.getElementById("toggle-" + f.code);
+      toggle.addEventListener("click", function () {
+        var pre = document.getElementById("artifact-" + f.code);
+        var hidden = pre.hasAttribute("hidden");
+        if (hidden) {
+          pre.removeAttribute("hidden");
+          toggle.textContent = "▾ artifact";
+        } else {
+          pre.setAttribute("hidden", "");
+          toggle.textContent = "▸ artifact";
+        }
+      });
+    });
+  }
+
+  function resetPipeline() {
+    stepState = {};
+    FACTORIES.forEach(function (f) {
+      stepState[f.code] = {
+        status: "pending",
+        startedAt: null,
+        finishedAt: null,
+        artifact: null,
+        error: null
+      };
+      renderStep(f.code);
+    });
+    updateConnectors();
+  }
+
+  function renderStep(code) {
+    var st = stepState[code];
+    if (!st) return;
+    var card = document.getElementById("step-" + code);
+    if (!card) return;
+
+    card.className = "step-card status-" + st.status;
+
+    var iconEl = document.getElementById("icon-" + code);
+    if (st.status === "running") {
+      iconEl.innerHTML = '<span class="icon-running"></span>';
+    } else if (st.status === "succeeded") {
+      iconEl.innerHTML = '<span class="icon-succeeded">✓</span>';
+    } else if (st.status === "failed") {
+      iconEl.innerHTML = '<span class="icon-failed">✕</span>';
+    } else {
+      iconEl.innerHTML = '<span class="icon-pending"></span>';
+    }
+
+    var elapsedEl = document.getElementById("elapsed-" + code);
+    if (st.status === "pending") {
+      elapsedEl.textContent = "—";
+    } else if (st.status === "running" && st.startedAt) {
+      elapsedEl.textContent = fmtElapsed((Date.now() - st.startedAt) / 1000);
+    } else if (st.startedAt && st.finishedAt) {
+      elapsedEl.textContent = fmtElapsed((st.finishedAt - st.startedAt) / 1000);
+    } else {
+      elapsedEl.textContent = "—";
+    }
+
+    var linksEl = document.getElementById("links-" + code);
+    linksEl.innerHTML = "";
+    var jiraUrl = findJiraUrl(st.artifact);
+    var prUrl = findPrUrl(st.artifact);
+    if (jiraUrl) {
+      var a1 = document.createElement("a");
+      a1.href = jiraUrl;
+      a1.target = "_blank";
+      a1.rel = "noopener noreferrer";
+      a1.className = "pill-link pill-jira";
+      a1.textContent = "Jira story ↗";
+      linksEl.appendChild(a1);
+    }
+    if (prUrl) {
+      var a2 = document.createElement("a");
+      a2.href = prUrl;
+      a2.target = "_blank";
+      a2.rel = "noopener noreferrer";
+      a2.className = "pill-link pill-pr";
+      a2.textContent = "Pull request ↗";
+      linksEl.appendChild(a2);
+    }
+
+    var errorEl = document.getElementById("error-" + code);
+    errorEl.innerHTML = "";
+    if (st.status === "failed" && st.error) {
+      var div = document.createElement("div");
+      div.className = "step-error";
+      div.textContent = String(st.error);
+      errorEl.appendChild(div);
+    }
+
+    var toggle = document.getElementById("toggle-" + code);
+    var pre = document.getElementById("artifact-" + code);
+    if (st.artifact) {
+      toggle.removeAttribute("hidden");
+      pre.innerHTML = highlightJson(st.artifact);
+    } else {
+      toggle.setAttribute("hidden", "");
+      pre.setAttribute("hidden", "");
+      pre.innerHTML = "";
+    }
+  }
+
+  function updateConnectors() {
+    FACTORIES.forEach(function (f, idx) {
+      var card = document.getElementById("step-" + f.code);
+      if (!card) return;
+      var topConn = card.querySelector(".step-connector.top");
+      var bottomConn = card.querySelector(".step-connector.bottom");
+      var st = stepState[f.code];
+      var prevSucceeded = idx > 0 && stepState[FACTORIES[idx - 1].code] &&
+        stepState[FACTORIES[idx - 1].code].status === "succeeded";
+      if (topConn && idx > 0) {
+        topConn.className = "step-connector top" + (prevSucceeded ? " filled" : "");
+      }
+      if (bottomConn && idx < FACTORIES.length - 1) {
+        var thisDone = st && st.status === "succeeded";
+        bottomConn.className = "step-connector bottom" + (thisDone ? " filled" : "");
+      }
+    });
+  }
+
+  function renderAll() {
+    FACTORIES.forEach(function (f) { renderStep(f.code); });
+    updateConnectors();
+  }
+
+  // ---------- live elapsed ticker ----------
+
+  function startTicker() {
+    stopTicker();
+    tickTimer = setInterval(function () {
+      var anyRunning = false;
+      FACTORIES.forEach(function (f) {
+        if (stepState[f.code].status === "running") {
+          anyRunning = true;
+          renderStep(f.code);
+        }
+      });
+      if (currentRunId && runStartedAt && !runFinishedAt) {
+        footerElapsed.textContent = fmtElapsed((Date.now() - runStartedAt) / 1000);
+      }
+      if (!anyRunning && !currentRunId) stopTicker();
+    }, 1000);
+  }
+  function stopTicker() {
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+  }
+
+  // ---------- footer ----------
+
+  function setFooter(status, runId) {
+    footerStatus.textContent = status || "idle";
+    footerStatus.className = "sb-value status-" + (status || "idle");
+    footerRunId.textContent = runId || "—";
+  }
+
+  // ---------- SSE / polling ----------
+
+  function closeStream() {
+    if (currentSource) {
+      currentSource.close();
+      currentSource = null;
+    }
+  }
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function applyStepEvent(payload) {
+    var code = payload.factory;
+    if (!code || !stepState[code]) return;
+    var st = stepState[code];
+    var status = payload.status || "running";
+
+    if (status === "running" && st.status !== "running") {
+      st.startedAt = st.startedAt || Date.now();
+    }
+    if ((status === "succeeded" || status === "failed") && !st.finishedAt) {
+      st.finishedAt = Date.now();
+      if (!st.startedAt) st.startedAt = st.finishedAt;
+    }
+    st.status = status;
+
+    var artifact = extractArtifact(payload);
+    if (artifact) st.artifact = artifact;
+
+    if (status === "failed") {
+      var ev = payload.event && payload.event.data;
+      st.error = (ev && (ev.error || ev.message)) || payload.error || "Step failed.";
+    }
+
+    renderStep(code);
+    updateConnectors();
+  }
+
+  function connectStream(runId) {
+    closeStream();
+    stopPolling();
+
+    var url = "/api/runs/" + encodeURIComponent(runId) + "/events";
+    var es;
+    try {
+      es = new EventSource(url);
+    } catch (e) {
+      startPolling(runId);
+      return;
+    }
+    currentSource = es;
+
+    es.onmessage = function (ev) {
+      var payload;
+      try {
+        payload = JSON.parse(ev.data);
+      } catch (e) {
+        return;
+      }
+      if (payload.done) {
+        closeStream();
+        finalizeRun(payload.status || "succeeded");
+        return;
+      }
+      applyStepEvent(payload);
+    };
+
+    es.onerror = function () {
+      closeStream();
+      startPolling(runId);
+    };
+  }
+
+  function startPolling(runId) {
+    stopPolling();
+    var poll = function () {
+      fetch("/api/runs/" + encodeURIComponent(runId))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          applyRunSnapshot(data, true);
+          if (data.status && data.status !== "running") {
+            stopPolling();
+            finalizeRun(data.status);
+          }
+        })
+        .catch(function () { /* keep retrying on next tick */ });
+    };
+    poll();
+    pollTimer = setInterval(poll, 2000);
+  }
+
+  function applyRunSnapshot(data, liveMode) {
+    if (!data || !data.steps) return;
+    data.steps.forEach(function (step) {
+      var code = step.factory || step.code;
+      if (!code || !stepState[code]) return;
+      var st = stepState[code];
+      st.status = step.status || "pending";
+
+      var startedTs = parseTs(step.started_at || step.startedAt);
+      var finishedTs = parseTs(step.finished_at || step.finishedAt);
+      st.startedAt = startedTs || st.startedAt;
+      st.finishedAt = finishedTs || st.finishedAt;
+
+      var artifact = extractArtifact(step);
+      if (artifact) st.artifact = artifact;
+      if (step.error) st.error = step.error;
+
+      renderStep(code);
+    });
+    updateConnectors();
+
+    if (data.status) setFooter(data.status, data.run_id || currentRunId);
+
+    var start = parseTs(data.started_at) || runStartedAt;
+    var finish = parseTs(data.finished_at);
+    if (start && finish) {
+      footerElapsed.textContent = fmtElapsed((finish - start) / 1000);
+    } else if (start && (liveMode || data.status === "running")) {
+      footerElapsed.textContent = fmtElapsed((Date.now() - start) / 1000);
+    }
+  }
+
+  function finalizeRun(status) {
+    setFooter(status, currentRunId);
+    runFinishedAt = Date.now();
+    if (runStartedAt) {
+      footerElapsed.textContent = fmtElapsed((runFinishedAt - runStartedAt) / 1000);
+    }
+    stopTicker();
+    runBtn.disabled = false;
+    currentRunId = null;
+    loadRunsList();
+  }
+
+  // ---------- run trigger ----------
+
+  function startRun() {
+    var idea = ideaInput.value.trim();
+    clearError();
+    if (!idea) {
+      showError("Describe an idea before running the factory.");
+      return;
+    }
+    runBtn.disabled = true;
+    isHistorical = false;
+
+    fetch("/api/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idea: idea })
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error("Failed to start run (HTTP " + r.status + ")");
+        return r.json();
+      })
+      .then(function (data) {
+        currentRunId = data.run_id;
+        runStartedAt = Date.now();
+        runFinishedAt = null;
+        resetPipeline();
+        setFooter("running", currentRunId);
+        footerElapsed.textContent = "0s";
+        startTicker();
+        connectStream(currentRunId);
+        loadRunsList();
+      })
+      .catch(function (err) {
+        showError(err.message || "Could not start run.");
+        runBtn.disabled = false;
+      });
+  }
+
+  runBtn.addEventListener("click", startRun);
+  ideaInput.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") startRun();
+  });
+
+  // ---------- previous runs sidebar ----------
+
+  function loadRunsList() {
+    fetch("/api/runs")
+      .then(function (r) { return r.json(); })
+      .then(function (runs) {
+        renderRunsList(runs || []);
+      })
+      .catch(function () {
+        runsListEl.innerHTML = '<div class="runs-empty">Could not load runs.</div>';
+      });
+  }
+
+  function renderRunsList(runs) {
+    if (!runs.length) {
+      runsListEl.innerHTML = '<div class="runs-empty">No runs yet.</div>';
+      return;
+    }
+    runsListEl.innerHTML = "";
+    runs.forEach(function (run) {
+      var item = document.createElement("button");
+      item.className = "run-item" + (run.run_id === currentRunId ? " active" : "");
+      var when = run.started_at ? new Date(run.started_at).toLocaleString() : "";
+      item.innerHTML =
+        '<div class="run-idea">' + escapeHtml(run.idea || "(untitled idea)") + "</div>" +
+        '<div class="run-meta">' +
+          '<span><span class="run-status-dot ' + (run.status || "") + '"></span>' + (run.status || "unknown") + "</span>" +
+          "<span>" + escapeHtml(when) + "</span>" +
+        "</div>";
+      item.addEventListener("click", function () { loadHistoricalRun(run.run_id); });
+      runsListEl.appendChild(item);
+    });
+  }
+
+  function loadHistoricalRun(runId) {
+    closeStream();
+    stopPolling();
+    stopTicker();
+    isHistorical = true;
+    currentRunId = null; // not a live run
+    runBtn.disabled = false;
+
+    fetch("/api/runs/" + encodeURIComponent(runId))
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        resetPipeline();
+        ideaInput.value = data.idea || "";
+        setFooter(data.status || "unknown", data.run_id || runId);
+        applyRunSnapshot(data, false);
+        highlightActiveRun(runId);
+      })
+      .catch(function () {
+        showError("Could not load run " + runId + ".");
+      });
+  }
+
+  function highlightActiveRun(runId) {
+    var items = runsListEl.querySelectorAll(".run-item");
+    items.forEach(function (el) { el.classList.remove("active"); });
+    fetch("/api/runs")
+      .then(function (r) { return r.json(); })
+      .then(function (runs) {
+        var idx = (runs || []).findIndex(function (r) { return r.run_id === runId; });
+        if (idx >= 0 && items[idx]) items[idx].classList.add("active");
+      })
+      .catch(function () {});
+  }
+
+  // ---------- init ----------
+
+  buildPipeline();
+  resetPipeline();
+  setFooter("idle", null);
+  loadRunsList();
+})();
+</script>
+</body>
+</html>
