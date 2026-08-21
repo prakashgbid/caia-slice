@@ -38,6 +38,7 @@ FACTORIES = [
     ("SF-93", "CI Validation", "ci_validation"),
     ("SF-98", "Functional Browser Check", "browser_check"),
     ("SF-104", "Defect Triage", "defect_triage"),
+    ("SF-105", "DoD Gate", "dod_gate"),
 ]
 
 SOURCE_SLUGS = {
@@ -50,6 +51,7 @@ SOURCE_SLUGS = {
     "SF-93": "sf-93-ci-validation",
     "SF-98": "sf-98-functional-browser-check",
     "SF-104": "sf-104-defect-triage",
+    "SF-105": "sf-105-dod-gate",
 }
 
 

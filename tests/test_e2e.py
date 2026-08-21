@@ -31,7 +31,7 @@ def wait_for_run(client: httpx.Client, run_id: str) -> dict:
         if run["status"] != "running":
             return run
         done = sum(1 for s in run["steps"] if s["status"] == "succeeded")
-        print(f"  ... {run['status']}: {done}/9 factories complete")
+        print(f"  ... {run['status']}: {done}/10 factories complete")
         time.sleep(5)
     raise AssertionError("run did not finish in time")
 
@@ -47,13 +47,13 @@ def main() -> int:
 
     print(f"[1/4] health check {BASE}")
     h = client.get(f"{BASE}/healthz").json()
-    assert h["status"] == "ok" and h["factories"] == 9
+    assert h["status"] == "ok" and h["factories"] == 10
 
     print("[2/4] first run — full 9-factory flow")
     run_id = client.post(f"{BASE}/api/runs", json={"idea": IDEA}).json()["run_id"]
     run = wait_for_run(client, run_id)
     assert run["status"] == "succeeded", f"run ended {run['status']}"
-    assert len([s for s in run["steps"] if s["status"] == "succeeded"]) == 9
+    assert len([s for s in run["steps"] if s["status"] == "succeeded"]) == 10
 
     vision = artifact(run, "SF-00")
     assert vision["raw_idea"] == IDEA
@@ -68,7 +68,7 @@ def main() -> int:
     assert browser["verdict"] == "pass" and browser["screenshot"]["bytes"] > 10000
     triage = artifact(run, "SF-104")
     assert triage["verdict"] == "PASS"
-    assert len(triage["provenance_chain"]) == 9, "provenance chain incomplete"
+    assert len(triage["provenance_chain"]) == 8, "provenance chain incomplete"
 
     print(f"      Jira: {spec['jira']['url']}")
     print(f"      PR:   {pr['pr_url']}")

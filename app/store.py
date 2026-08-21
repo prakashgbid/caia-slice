@@ -51,6 +51,10 @@ def init() -> None:
             );
             """
         )
+        # STOL-6989: dispatched-ticket provenance on the run row.
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
+        if "ticket_key" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN ticket_key TEXT")
 
 
 def now() -> str:
@@ -63,6 +67,11 @@ def create_run(run_id: str, idea: str, ihash: str) -> None:
             "INSERT INTO runs (run_id, idea, idea_hash, status, started_at) VALUES (?,?,?,?,?)",
             (run_id, idea, ihash, "running", now()),
         )
+
+
+def set_ticket_key(run_id: str, ticket_key: str) -> None:
+    with _lock, _db() as conn:
+        conn.execute("UPDATE runs SET ticket_key=? WHERE run_id=?", (ticket_key, run_id))
 
 
 def finish_run(run_id: str, status: str) -> None:
@@ -122,9 +131,11 @@ def get_run(run_id: str) -> dict | None:
         steps = conn.execute(
             "SELECT * FROM steps WHERE run_id=? ORDER BY started_at", (run_id,)
         ).fetchall()
+    keys = run.keys()
     return {
         "run_id": run["run_id"],
         "idea": run["idea"],
+        "ticket_key": run["ticket_key"] if "ticket_key" in keys else None,
         "status": run["status"],
         "started_at": run["started_at"],
         "finished_at": run["finished_at"],
@@ -146,7 +157,8 @@ def get_run(run_id: str) -> dict | None:
 def list_runs(limit: int = 25) -> list[dict]:
     with _lock, _db() as conn:
         rows = conn.execute(
-            "SELECT run_id, idea, status, started_at FROM runs ORDER BY started_at DESC LIMIT ?",
+            "SELECT run_id, idea, ticket_key, status, started_at FROM runs "
+            "ORDER BY started_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [dict(r) for r in rows]

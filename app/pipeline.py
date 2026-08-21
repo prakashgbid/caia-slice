@@ -1,11 +1,12 @@
-"""In-service durable orchestrator for the 9-factory pipeline.
+"""In-service durable orchestrator for the factory pipeline.
 
 Mirrors the Temporal workflow definition in workflows/temporal_workflow.py —
 same step order, same contracts. When the CAIA kernel's Temporal cluster
 (CP-02) ships, the worker swaps in with zero factory changes.
 
 Features: per-step persistence, SSE fan-out, kill switch (cancel between
-steps), idempotent reruns keyed by idea hash.
+steps), idempotent reruns keyed by idea hash, and (STOL-6989) dispatched-
+ticket context resolution so every stage adapts to the actual ticket.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import asyncio
 import logging
 import traceback
 
-from . import store
+from . import store, ticket as ticket_mod
 from .contracts import envelope, idea_hash
 from .factories import PIPELINE, FactoryError
 
@@ -39,7 +40,8 @@ async def _publish(run_id: str, msg: dict) -> None:
         await q.put(msg)
 
 
-async def run_pipeline(run_id: str, idea: str) -> None:
+async def run_pipeline(run_id: str, idea: str,
+                       ticket_payload: dict | None = None) -> None:
     ihash = idea_hash(idea)
     ctx: dict = {
         "run_id": run_id,
@@ -48,6 +50,19 @@ async def run_pipeline(run_id: str, idea: str) -> None:
         "artifacts": {},
         "events": {},
     }
+
+    # STOL-6989: resolve the dispatched-ticket context before any factory
+    # runs, so SF-00..SF-105 all see the same authoritative ticket.
+    try:
+        ctx["ticket"] = await ticket_mod.build_ticket_context(idea, ticket_payload)
+    except Exception as e:  # noqa: BLE001 — degrade to wizard mode, never crash intake
+        log.warning("ticket context resolution failed for run %s: %s", run_id, e)
+        ctx["ticket"] = None
+    if ctx["ticket"]:
+        store.set_ticket_key(run_id, ctx["ticket"]["key"])
+        log.info("run %s is TICKET MODE for %s: %s",
+                 run_id, ctx["ticket"]["key"], ctx["ticket"]["summary"][:80])
+
     parent_event: str | None = None
     final = "succeeded"
 

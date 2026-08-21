@@ -2,13 +2,19 @@
 
 Routes:
     GET  /wizard                    wizard UI
-    POST /api/runs                  start a factory run {"idea": "..."}
+    POST /api/runs                  start a factory run {"idea": "...", "ticket": {...}?}
     GET  /api/runs                  recent runs
     GET  /api/runs/{id}             full run state + step envelopes
     GET  /api/runs/{id}/events      SSE live stream (replays persisted steps)
     POST /api/runs/{id}/cancel      kill switch
     GET  /api/runs/{id}/screenshot  SF-98 browser evidence
     GET  /healthz
+
+STOL-6989: /api/runs accepts an optional structured `ticket` payload
+({key, summary, description, labels, priority}) from the orchestrator.
+When absent, a leading "STOL-123: ..." line in the idea is parsed and the
+full ticket is fetched read-only from Jira, so factory-dispatched runs are
+ALWAYS ticket-specific.
 """
 from __future__ import annotations
 
@@ -27,13 +33,24 @@ from .status import install_status_routes
 from .contracts import FACTORIES, idea_hash
 
 logging.basicConfig(level=logging.INFO)
-app = FastAPI(title="CAIA Thin Vertical Slice", version="1.0.0")
+app = FastAPI(title="CAIA Thin Vertical Slice", version="0.5.0")
 install_status_routes(app)
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 
+class TicketPayload(BaseModel):
+    key: str = Field(min_length=3, max_length=32, pattern=r"^[A-Z][A-Z0-9]*-\d+$")
+    summary: str = ""
+    description: str = ""
+    labels: list[str] = Field(default_factory=list)
+    priority: str = ""
+    issuetype: str = ""
+    status: str = ""
+
+
 class RunRequest(BaseModel):
     idea: str = Field(min_length=10, max_length=4000)
+    ticket: TicketPayload | None = None
 
 
 @app.on_event("startup")
@@ -60,7 +77,10 @@ async def wizard() -> FileResponse:
 async def create_run(req: RunRequest) -> dict:
     run_id = str(uuid.uuid4())
     store.create_run(run_id, req.idea, idea_hash(req.idea))
-    asyncio.get_event_loop().create_task(pipeline.run_pipeline(run_id, req.idea))
+    ticket_payload = req.ticket.model_dump() if req.ticket else None
+    asyncio.get_event_loop().create_task(
+        pipeline.run_pipeline(run_id, req.idea, ticket_payload)
+    )
     return {"run_id": run_id}
 
 

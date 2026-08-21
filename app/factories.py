@@ -1,13 +1,26 @@
-"""The 9 thin-slice microfactories (STOL-1036).
+"""The thin-slice microfactories (STOL-1036, overhauled by STOL-6989).
 
-Each factory: async fn(ctx) -> artifact dict. ctx carries run state + upstream
-artifacts. Integration reuse:
-  SF-71  -> stolution-dedup-create-service (STOL-1005 governed Jira write path)
-  SF-91  -> GitHub git-data API (draft PR; task-executor STOL-906 integration is
-            the v2 seam — same branch contract)
+Two run modes, decided by whether the run carries a dispatched-ticket context
+(ctx["ticket"], resolved by app.ticket from the idea text / Jira):
+
+  TICKET MODE (factory dispatch — the STOL-6989 fix):
+    Every stage adapts to the actual ticket. SF-06/65/71/82/104 call LLM
+    decision leaves through caia-ai-decision-sdk (free-tier OpenRouter models
+    via LiteLLM, fallback ladder, Kafka audit). SF-71 never creates a Jira
+    story — the dispatched ticket IS the story. SF-82 generates ticket-
+    specific code (existing file contents fetched from GitHub for context)
+    and FAILS the run rather than emit template junk.
+
+  WIZARD MODE (caia.stolution.com idea box — legacy STOL-1036 behavior):
+    Deterministic generators, governed dedup-create Jira write, unchanged.
+
+Integration reuse:
+  SF-71  -> stolution-dedup-create-service (wizard mode only)
+  SF-91  -> GitHub git-data API (draft PR)
   SF-93  -> self-hosted GitHub Actions check-runs on the PR head SHA
-  SF-98  -> stolution-browserless screenshot + HTTP probe
-  SF-104 -> dedup-create defect ticket when upstream verdicts fail
+  SF-98  -> stolution-browserless screenshot + HTTP probe (UI changes only)
+  SF-104 -> dedup-create defect ticket; LLM triage decides retry/escalate
+  SF-105 -> caia-dod-gate decision with real ticket key + changed paths
 """
 from __future__ import annotations
 
@@ -15,11 +28,20 @@ import asyncio
 import base64
 import json
 import logging
+import re
 
 import httpx
 
 from . import config, generators, store
 from .contracts import artifact_hash
+from .llm import (
+    CODE_LADDER,
+    FREE_LADDER,
+    LadderExhausted,
+    decide_ladder,
+    make_impl_validator,
+    validate_spec,
+)
 
 log = logging.getLogger("caia.factories")
 
@@ -69,32 +91,163 @@ def _rate_limit_or_raise():
         log.warning("rate-limit persist failed: %s (proceeding, in-memory only)", e)
 
 
-
-
 class FactoryError(Exception):
     pass
 
 
+def _ticket_ctx(ctx: dict) -> dict | None:
+    return ctx.get("ticket")
+
+
+_PATH_HINT_RE = re.compile(
+    r"\b(?:apps|packages|docs|infra|scripts|tools)/[A-Za-z0-9_./\-]+"
+    r"|\b[A-Za-z0-9_\-]+\.(?:py|tsx?|jsx?|md|json|ya?ml|sh|toml|cfg)\b"
+)
+
+
+def _repo_hints(ticket: dict) -> list[str]:
+    text = f"{ticket.get('summary','')}\n{ticket.get('description','')}"
+    return sorted(set(_PATH_HINT_RE.findall(text)))[:20]
+
+
+def _heuristic_domain(ticket: dict) -> str:
+    text = f"{ticket.get('summary','')} {ticket.get('description','')}".lower()
+    for domain, kws in (
+        ("docs", ("readme", "documentation", " doc ", "docs/", ".md")),
+        ("config", ("config", "env var", "feature flag", "setting", ".yaml", ".yml")),
+        ("ui", ("component", "frontend", "page", " css", "styling", ".tsx", "react")),
+        ("testing", ("test suite", "coverage", "fixture", "unit test")),
+        ("auth", ("auth", "login", "session", "permission")),
+        ("infra", ("docker", "deploy", "ci ", "runner", "prometheus", "grafana")),
+        ("integration", ("webhook", "kafka", "bridge", "connector", "sync")),
+    ):
+        if any(k in text for k in kws):
+            return domain
+    return "backend"
+
+
 # ---------------------------------------------------------------- SF-00
 async def sf00_vision(ctx: dict) -> dict:
-    return generators.generate_vision(ctx["idea"])
+    t = _ticket_ctx(ctx)
+    if not t:
+        return generators.generate_vision(ctx["idea"])
+    return {
+        "title": t["summary"][:140] or t["key"],
+        "raw_idea": ctx["idea"],
+        "mode": "ticket",
+        "ticket": t,
+        "problem_statement": (t.get("description") or t["summary"])[:2000],
+        "target_users": ["Stolution platform users and operators"],
+        "scope_in": [f"Implement Jira ticket {t['key']} exactly as described"],
+        "scope_out": ["Anything not required by the ticket"],
+        "assumptions": ["Ticket was vetted before being labeled AI-ready"],
+    }
 
 
 # ---------------------------------------------------------------- SF-06
 async def sf06_feasibility(ctx: dict) -> dict:
-    art = generators.generate_feasibility(ctx["artifacts"]["SF-00"])
+    t = _ticket_ctx(ctx)
+    if not t:
+        art = generators.generate_feasibility(ctx["artifacts"]["SF-00"])
+        if art["recommendation"] != "PROCEED":
+            raise FactoryError(f"Feasibility gate failed: score={art['score']}")
+        return art
+    try:
+        result, model = await decide_ladder(
+            "slice_feasibility", {"ticket": t}, models=FREE_LADDER
+        )
+        art = {**result.model_dump(), "mode": "llm", "model": model}
+    except LadderExhausted as e:
+        # Dispatched tickets are pre-vetted; degrade to a conservative PROCEED
+        # rather than blocking the factory on an LLM outage.
+        log.warning("SF-06 LLM ladder exhausted, using code default: %s", e)
+        art = {
+            "score": 0.6, "recommendation": "PROCEED",
+            "rationale": "code-defined default: LLM unavailable; ticket pre-vetted via AI-ready label",
+            "risks": ["feasibility not LLM-assessed"], "mode": "fallback",
+        }
     if art["recommendation"] != "PROCEED":
-        raise FactoryError(f"Feasibility gate failed: score={art['score']}")
+        raise FactoryError(
+            f"Feasibility gate failed for {t['key']}: score={art['score']} — {art['rationale']}"
+        )
     return art
 
 
 # ---------------------------------------------------------------- SF-65
 async def sf65_bounded_contexts(ctx: dict) -> dict:
-    return generators.generate_bounded_contexts(ctx["artifacts"]["SF-00"])
+    t = _ticket_ctx(ctx)
+    if not t:
+        return generators.generate_bounded_contexts(ctx["artifacts"]["SF-00"])
+    try:
+        result, model = await decide_ladder(
+            "slice_bounded_context",
+            {"ticket": t, "feasibility": ctx["artifacts"]["SF-06"]},
+            models=FREE_LADDER,
+        )
+        return {**result.model_dump(), "mode": "llm", "model": model}
+    except LadderExhausted as e:
+        log.warning("SF-65 LLM ladder exhausted, heuristic fallback: %s", e)
+        domain = _heuristic_domain(t)
+        return {
+            "domain": domain,
+            "context_name": domain.capitalize(),
+            "rationale": "code-defined keyword heuristic (LLM unavailable)",
+            "mode": "fallback",
+        }
 
 
 # ---------------------------------------------------------------- SF-71
 async def sf71_component_spec(ctx: dict) -> dict:
+    t = _ticket_ctx(ctx)
+    if t:
+        return await _sf71_ticket_mode(ctx, t)
+    return await _sf71_wizard_mode(ctx)
+
+
+async def _sf71_ticket_mode(ctx: dict, t: dict) -> dict:
+    """Ticket-specific spec via LLM. NEVER creates a Jira issue — the
+    dispatched ticket is the story (kills the runaway-creation vector and
+    honors SERIALIZE-Jira-writes by not writing at all)."""
+    bc = ctx["artifacts"]["SF-65"]
+    try:
+        result, model = await decide_ladder(
+            "slice_component_spec",
+            {
+                "ticket": t,
+                "feasibility": ctx["artifacts"]["SF-06"],
+                "bounded_context": bc,
+                "repo_hints": _repo_hints(t),
+            },
+            models=FREE_LADDER,
+            validate=validate_spec,
+        )
+    except LadderExhausted as e:
+        raise FactoryError(
+            f"SF-71 could not derive a ticket-specific spec for {t['key']}: {e}"
+        ) from e
+    spec = result.model_dump()
+    return {
+        "component": spec["component_name"],
+        "context": bc.get("context_name") or bc.get("domain", "backend"),
+        "domain": bc.get("domain", "backend"),
+        "purpose": spec["purpose"],
+        "files_to_touch": spec["files_to_touch"],
+        "api_signature": spec["api_signature"],
+        "acceptance_criteria": spec["acceptance_criteria"]
+        or [f"Implements {t['key']} as described in the ticket"],
+        "idempotency_key": ctx["idea_hash"],
+        "mode": "ticket-llm",
+        "model": model,
+        "jira": {
+            "key": t["key"],
+            "url": t.get("url") or f"{config.JIRA_BROWSE_BASE}{t['key']}",
+            "dedup_action": "dispatched_ticket",
+            "dedup_rationale": "Run originates from a dispatched Jira ticket; no new story created.",
+        },
+    }
+
+
+async def _sf71_wizard_mode(ctx: dict) -> dict:
     spec = generators.generate_component_spec(
         ctx["artifacts"]["SF-00"], ctx["artifacts"]["SF-65"], ctx["idea_hash"]
     )
@@ -115,8 +268,8 @@ async def sf71_component_spec(ctx: dict) -> dict:
         reused = None
         if config.ATLASSIAN_EMAIL and config.ATLASSIAN_API_TOKEN:
             # STOL-6799 Layer 2: dedup by COMPONENT + context, not run-hash,
-            # so N reruns for the same target FeaturedCategoryBadge (etc.)
-            # collapse onto ONE ticket instead of N.
+            # so N reruns for the same target component collapse onto ONE
+            # ticket instead of N.
             comp_q = f'"Implement {spec["component"]} ({spec["context"]} context)"'
             jql = (
                 f'project = {config.JIRA_PROJECT} AND labels = caia AND '
@@ -127,7 +280,7 @@ async def sf71_component_spec(ctx: dict) -> dict:
                 f'ORDER BY created ASC'
             )
             sr = await client.get(
-                "https://thivaan.atlassian.net/rest/api/3/search/jql",
+                f"{config.JIRA_API_BASE}/rest/api/3/search/jql",
                 params={"jql": jql, "maxResults": 1, "fields": "summary"},
                 auth=(config.ATLASSIAN_EMAIL, config.ATLASSIAN_API_TOKEN),
             )
@@ -169,21 +322,85 @@ async def sf71_component_spec(ctx: dict) -> dict:
 
 
 # ---------------------------------------------------------------- SF-82
+async def _fetch_existing_files(paths: list[str]) -> dict[str, str]:
+    """Fetch current file contents from GitHub (base branch) for LLM context."""
+    out: dict[str, str] = {}
+    if not paths:
+        return out
+    async with httpx.AsyncClient(timeout=60) as client:
+        for path in paths[:6]:
+            try:
+                r = await client.get(
+                    f"{config.GITHUB_API}/repos/{config.GITHUB_REPO}/contents/{path}",
+                    params={"ref": config.GITHUB_BASE_BRANCH},
+                    headers={"Authorization": f"Bearer {config.GITHUB_TOKEN}",
+                             "Accept": "application/vnd.github+json"},
+                )
+                if r.status_code == 200 and r.json().get("encoding") == "base64":
+                    raw = base64.b64decode(r.json()["content"])
+                    out[path] = raw.decode("utf-8", errors="replace")[:50_000]
+                else:
+                    out[path] = ""
+            except (httpx.HTTPError, ValueError) as e:
+                log.warning("SF-82 could not fetch %s: %s", path, e)
+                out[path] = ""
+    return out
+
+
 async def sf82_implementation(ctx: dict) -> dict:
     spec = ctx["artifacts"]["SF-71"]
-    files = generators.generate_component_code(spec)
+    t = _ticket_ctx(ctx)
+
+    if t:
+        touch = spec.get("files_to_touch") or []
+        spec_paths = [f["path"] for f in touch]
+        existing = await _fetch_existing_files(
+            [f["path"] for f in touch if f.get("action") == "modify"]
+        )
+        try:
+            impl, model = await decide_ladder(
+                "slice_code_implementation",
+                {
+                    "ticket": t,
+                    "spec": {k: spec[k] for k in
+                             ("component", "purpose", "files_to_touch",
+                              "api_signature", "acceptance_criteria")},
+                    "existing_files": existing,
+                    "bounded_context": ctx["artifacts"]["SF-65"],
+                },
+                models=CODE_LADDER,
+                validate=make_impl_validator(spec_paths, existing),
+            )
+        except LadderExhausted as e:
+            # Failing loudly beats shipping template junk (the STOL-6989 bug).
+            raise FactoryError(
+                f"SF-82 produced no usable implementation for {t['key']}: {e}"
+            ) from e
+        files = {f.path: (f.content if f.content.endswith("\n") else f.content + "\n")
+                 for f in impl.files}
+        gen_meta = {"mode": "ticket-llm", "model": model, "notes": impl.notes}
+    else:
+        files = generators.generate_component_code(spec)
+        gen_meta = {"mode": "wizard-template", "model": None, "notes": ""}
+
     # Ship the full artifact provenance bundle alongside the code.
-    run_dir = f"docs/EA/caia/runs/{ctx['idea_hash']}"
+    run_key = f"{spec['jira']['key']}-{ctx['idea_hash']}" if t else ctx["idea_hash"]
+    run_dir = f"docs/EA/caia/runs/{run_key}"
     for sf in ("SF-00", "SF-06", "SF-65", "SF-71"):
         files[f"{run_dir}/{sf}.json"] = json.dumps(ctx["artifacts"][sf], indent=2, default=str) + "\n"
     ctx["generated_files"] = files
+    ctx["run_dir"] = run_dir
+    branch = (f"caia/{spec['jira']['key'].lower()}-{ctx['idea_hash']}"
+              if t else f"caia/slice-{ctx['idea_hash']}")
     return {
-        "branch": f"caia/slice-{ctx['idea_hash']}",
+        "branch": branch,
+        **gen_meta,
         "files": [
             {"path": p, "bytes": len(c.encode()), "sha256": artifact_hash({"content": c})}
             for p, c in sorted(files.items())
         ],
-        "summary": f"{len(files)} files generated: component + tests + provenance bundle",
+        "summary": f"{len(files)} files generated for {spec['jira']['key']}: "
+                   f"{spec['component']} + provenance bundle",
         "jira_key": spec["jira"]["key"],
     }
 
@@ -203,12 +420,67 @@ async def _gh(client: httpx.AsyncClient, method: str, path: str, **kw):
     return r.json() if r.text else {}
 
 
+def _pr_texts(ctx: dict) -> tuple[str, str, str]:
+    """Returns (commit_message, pr_title, pr_body) — ticket-specific."""
+    spec = ctx["artifacts"]["SF-71"]
+    impl = ctx["artifacts"]["SF-82"]
+    t = _ticket_ctx(ctx)
+    key = spec["jira"]["key"]
+    if t:
+        stem = ctx["artifacts"]["SF-65"].get("domain") or "caia"
+        summary = t["summary"]
+        commit = (
+            f"feat({stem}): {summary} ({key})\n\n"
+            f"Generated by CAIA SF-82 ({impl.get('model') or 'template'}); committed by SF-91.\n"
+            f"Provenance chain: {ctx.get('run_dir', '')}/"
+        )
+        title = f"[{key}] {summary}"
+        desc = (t.get("description") or "").strip()
+        body = (
+            f"## CAIA factory run for [{key}]({spec['jira']['url']})\n\n"
+            f"**Ticket:** {summary}\n\n"
+            + (f"### Ticket description\n\n> " + desc[:1500].replace("\n", "\n> ") + "\n\n" if desc else "")
+            + f"### Implementation spec (SF-71)\n\n"
+            f"- Component: `{spec['component']}` ({spec.get('domain', 'backend')} domain)\n"
+            f"- Purpose: {spec['purpose']}\n"
+            f"- Files: " + ", ".join(f"`{f['path']}`" for f in spec.get("files_to_touch", [])) + "\n"
+            f"- Acceptance criteria:\n"
+            + "".join(f"  - {a}\n" for a in spec.get("acceptance_criteria", []))
+            + f"\n### Evidence\n\n"
+            f"- Run: `{ctx['run_id']}` · idempotency key `{ctx['idea_hash']}`\n"
+            f"- Live run detail: https://caia.stolution.com/api/runs/{ctx['run_id']}\n"
+            f"- Artifact provenance bundle: `{ctx.get('run_dir', '')}/`\n"
+            f"- Code generated by `{impl.get('model') or 'deterministic template'}` via LiteLLM"
+            f" (free-tier-first ladder)\n\n"
+            f"Every file traces back to the dispatched ticket via CloudEvents provenance hashes."
+        )
+        return commit, title, body
+    # wizard mode — legacy texts
+    commit = (
+        f"feat(caia): [{key}] {spec['component']} — thin-slice run {ctx['idea_hash']}\n\n"
+        f"Generated by CAIA SF-82; committed by SF-91.\n"
+        f"Provenance chain: docs/EA/caia/runs/{ctx['idea_hash']}/"
+    )
+    title = f"feat(caia): [{key}] {spec['component']} — factory thin-slice"
+    body = (
+        f"## CAIA thin vertical slice — STOL-1036\n\n"
+        f"Autonomously produced by the factory pipeline from the idea:\n\n"
+        f"> {ctx['idea']}\n\n"
+        f"- Jira story: [{key}]({spec['jira']['url']})\n"
+        f"- Run: `{ctx['run_id']}` · idempotency key `{ctx['idea_hash']}`\n"
+        f"- Artifact provenance bundle: `docs/EA/caia/runs/{ctx['idea_hash']}/`\n\n"
+        f"Every file traces back to the vision prompt via CloudEvents provenance hashes."
+    )
+    return commit, title, body
+
+
 async def sf91_commit_pr(ctx: dict) -> dict:
     impl = ctx["artifacts"]["SF-82"]
     spec = ctx["artifacts"]["SF-71"]
     branch = impl["branch"]
     repo = f"/repos/{config.GITHUB_REPO}"
     files = ctx["generated_files"]
+    commit_msg, pr_title, pr_body = _pr_texts(ctx)
 
     async with httpx.AsyncClient(timeout=120) as client:
         # Idempotency: reuse an existing open PR for this branch (AC: no duplicate PR).
@@ -228,11 +500,7 @@ async def sf91_commit_pr(ctx: dict) -> dict:
         tree = await _gh(client, "POST", f"{repo}/git/trees",
                          json={"base_tree": base_commit["tree"]["sha"], "tree": tree_entries})
         commit = await _gh(client, "POST", f"{repo}/git/commits", json={
-            "message": (
-                f"feat(caia): [{spec['jira']['key']}] {spec['component']} — thin-slice run {ctx['idea_hash']}\n\n"
-                f"Generated by CAIA SF-82; committed by SF-91.\n"
-                f"Provenance chain: docs/EA/caia/runs/{ctx['idea_hash']}/"
-            ),
+            "message": commit_msg,
             "tree": tree["sha"],
             "parents": [base_sha],
         })
@@ -246,22 +514,16 @@ async def sf91_commit_pr(ctx: dict) -> dict:
         if existing:
             pr = existing[0]
             reused = True
+            # Keep title/body in sync with the latest ticket-specific texts.
+            await _gh(client, "PATCH", f"{repo}/pulls/{pr['number']}",
+                      json={"title": pr_title, "body": pr_body})
         else:
             pr = await _gh(client, "POST", f"{repo}/pulls", json={
-                "title": f"feat(caia): [{spec['jira']['key']}] {spec['component']} — factory thin-slice",
+                "title": pr_title,
                 "head": branch,
                 "base": config.GITHUB_BASE_BRANCH,
                 "draft": True,
-                "body": (
-                    f"## CAIA thin vertical slice — STOL-1036\n\n"
-                    f"Autonomously produced by the 9-factory pipeline "
-                    f"(SF-00→06→65→71→82→91→93→98→104) from the idea:\n\n"
-                    f"> {ctx['idea']}\n\n"
-                    f"- Jira story: [{spec['jira']['key']}]({spec['jira']['url']})\n"
-                    f"- Run: `{ctx['run_id']}` · idempotency key `{ctx['idea_hash']}`\n"
-                    f"- Artifact provenance bundle: `docs/EA/caia/runs/{ctx['idea_hash']}/`\n\n"
-                    f"Every file traces back to the vision prompt via CloudEvents provenance hashes."
-                ),
+                "body": pr_body,
             })
             reused = False
 
@@ -271,6 +533,7 @@ async def sf91_commit_pr(ctx: dict) -> dict:
         "commit_sha": commit["sha"],
         "pr_number": pr["number"],
         "pr_url": pr["html_url"],
+        "pr_title": pr_title,
         "draft": pr.get("draft", True),
         "reused_existing_pr": reused,
         "jira_key": spec["jira"]["key"],
@@ -309,6 +572,11 @@ async def sf93_ci_validation(ctx: dict) -> dict:
                 json.loads(content)
             except ValueError:
                 ok = False
+        elif path.endswith(".py"):
+            try:
+                compile(content, path, "exec")
+            except SyntaxError:
+                ok = False
         smoke.append({"name": f"smoke:{path.split('/')[-1]}", "status": "completed",
                       "conclusion": "success" if ok else "failure"})
     verdict = "fail" if (failed or any(s["conclusion"] == "failure" for s in smoke)) else "pass"
@@ -325,8 +593,26 @@ async def sf93_ci_validation(ctx: dict) -> dict:
 
 
 # ---------------------------------------------------------------- SF-98
+_UI_PATH_RE = re.compile(
+    r"^(apps/[^/]+/(src|ui|components|pages|app)/.*\.(tsx|jsx|css|scss)$"
+    r"|packages/[^/]+/.*\.(tsx|jsx|css|scss)$)"
+)
+
+
+def _ui_touched(files: dict[str, str]) -> bool:
+    return any(_UI_PATH_RE.match(p) for p in files)
+
+
 async def sf98_browser_check(ctx: dict) -> dict:
-    result: dict = {"url": config.TARGET_SITE}
+    if not _ui_touched(ctx.get("generated_files", {})):
+        # Per SF-105 exemption widening: non-UI changes need no browser
+        # evidence — a live screenshot of an unrelated page proves nothing.
+        return {
+            "verdict": "pass",
+            "mode": "skipped-non-ui",
+            "note": "No UI files touched; browser check exempt per DoD manifest.",
+        }
+    result: dict = {"url": config.TARGET_SITE, "mode": "browserless"}
     async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
         probe = await client.get(config.TARGET_SITE)
         result["http_status"] = probe.status_code
@@ -363,6 +649,7 @@ async def sf104_defect_triage(ctx: dict) -> dict:
     defects = []
     ci = ctx["artifacts"]["SF-93"]
     br = ctx["artifacts"]["SF-98"]
+    t = _ticket_ctx(ctx)
     if ci["verdict"] != "pass":
         defects.append({"source": "SF-93", "detail": "CI validation failed",
                         "evidence": [c for c in ci["github_checks"] if c.get("conclusion") == "failure"]
@@ -370,12 +657,34 @@ async def sf104_defect_triage(ctx: dict) -> dict:
     if br["verdict"] != "pass":
         defects.append({"source": "SF-98", "detail": "Functional browser check failed",
                         "evidence": br})
+
+    llm_triage = None
+    if defects and t:
+        pr_art = ctx["artifacts"].get("SF-91") or {}
+        try:
+            triage, model = await decide_ladder(
+                "slice_triage_ci_failure",
+                {
+                    "ticket": t,
+                    "pr": {"number": pr_art.get("pr_number"), "url": pr_art.get("pr_url"),
+                           "branch": pr_art.get("branch")},
+                    "failure": defects,
+                },
+                models=FREE_LADDER,
+            )
+            llm_triage = {**triage.model_dump(), "model": model}
+        except LadderExhausted as e:
+            log.warning("SF-104 triage LLM exhausted, defaulting to escalate: %s", e)
+            llm_triage = {"action": "escalate",
+                          "reason": "code-defined default: LLM unavailable", "model": None}
+
     triage_ticket = None
-    if defects:
+    if defects and (not llm_triage or llm_triage["action"] == "escalate"):
+        subject = t["key"] if t else ctx["idea_hash"]
         payload = {
             "proposed_ticket": {
                 "project_key": config.JIRA_PROJECT,
-                "summary": f"[CAIA triage {ctx['idea_hash']}] Defects in thin-slice run {ctx['run_id'][:8]}",
+                "summary": f"[CAIA triage {subject}] Defects in factory run {ctx['run_id'][:8]}",
                 "description": "Automated SF-104 triage.\n\n```\n"
                                + json.dumps(defects, indent=2, default=str)[:2500] + "\n```",
                 "issue_type": "Task",
@@ -397,14 +706,14 @@ async def sf104_defect_triage(ctx: dict) -> dict:
     return {
         "defects": defects,
         "verdict": "PASS" if not defects else "DEFECTS_FILED",
+        "llm_triage": llm_triage,
         "triage_ticket": triage_ticket,
         "provenance_chain": chain,
         "summary": (
-            "Slice healthy: code drafted, PR open, CI smoke green, live site verified."
-            if not defects else f"{len(defects)} defect group(s) filed for follow-up."
+            "Slice healthy: ticket-specific code drafted, PR open, CI smoke green."
+            if not defects else f"{len(defects)} defect group(s) triaged."
         ),
     }
-
 
 
 # ---------------------------------------------------------------- SF-105
@@ -416,25 +725,29 @@ async def sf105_dod_gate(ctx: dict) -> dict:
     there is no override — the pipeline stops here and defect-triage
     (SF-104) has already filed the follow-ups.
 
-    Wiring: we surface SF-98's live-verify evidence to evidence-store
-    (STOL-860) using the phase 'live-verify-report', then ask caia-dod-gate
-    /gate/decision to evaluate.
+    STOL-6989 fixes: real ticket key (was a broken lookup that always fell
+    back to CAIA-SLICE-<hash>), real changed_paths, and ticket_type derived
+    from the SF-65 domain so per-app manifest exemptions actually apply.
     """
-    from . import config
     from datetime import datetime, timezone
     if not config.DOD_GATE_ENABLE:
         return {"decision": "SKIPPED", "reason": "CAIA_DOD_GATE_ENABLE=false"}
-    ticket_key = None
-    spec_art = ctx["artifacts"].get("SF-71") or {}
-    if isinstance(spec_art, dict):
-        ticket_key = spec_art.get("ticket_key") or spec_art.get("story_key") or spec_art.get("key")
-    if not ticket_key:
-        commit_art = ctx["artifacts"].get("SF-91") or {}
-        ticket_key = commit_art.get("ticket_key")
-    if not ticket_key:
-        ticket_key = f"CAIA-SLICE-{ctx.get('idea_hash','unknown')[:12]}"
 
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00","Z")
+    spec_art = ctx["artifacts"].get("SF-71") or {}
+    ticket_key = ((spec_art.get("jira") or {}).get("key")
+                  or (ctx["artifacts"].get("SF-91") or {}).get("jira_key")
+                  or f"CAIA-SLICE-{ctx.get('idea_hash', 'unknown')[:12]}")
+
+    changed_paths = sorted(ctx.get("generated_files", {}).keys())
+    ui = _ui_touched(ctx.get("generated_files", {}))
+    domain = (ctx["artifacts"].get("SF-65") or {}).get("domain")
+    # Gate contract: explicit non-OTHER ticket_type overrides path inference.
+    # Send "ui" only when we actually touched UI files; otherwise send
+    # "other", which the gate treats as "infer from changed_paths + per-app
+    # caia.yaml manifests" (control-plane exemption, path hints, etc).
+    ticket_type = "ui" if ui else "other"
+
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     br = ctx["artifacts"].get("SF-98") or {}
     verdict = (br.get("verdict") or "").lower()
     playwright_passed = verdict in {"pass", "passed", "ok", "green"}
@@ -450,7 +763,9 @@ async def sf105_dod_gate(ctx: dict) -> dict:
                     "tests": [
                         {"test_type": "playwright", "passed": playwright_passed,
                          "ran_at": now, "runner": "caia-slice/sf98",
-                         "details": {k: br.get(k) for k in ("url","http_status","title_ok","screenshot_url") if k in br}},
+                         "details": {k: br.get(k) for k in
+                                     ("url", "http_status", "mode", "note", "screenshot")
+                                     if k in br}},
                     ]
                 },
             }
@@ -469,9 +784,9 @@ async def sf105_dod_gate(ctx: dict) -> dict:
                     "test_evidence_manifest_id": manifest_id,
                     "context": {
                         "key": ticket_key,
-                        "ticket_type": "ui",
+                        "ticket_type": ticket_type,
                         "labels": ["caia", "factory-generated"],
-                        "changed_paths": [],
+                        "changed_paths": changed_paths,
                         "deployed_url": br.get("url") or config.TARGET_SITE,
                     },
                 },
@@ -487,7 +802,7 @@ async def sf105_dod_gate(ctx: dict) -> dict:
             + "; ".join(decision.get("reasons") or [])
         )
     return {"decision": "PASS", "manifest_id": manifest_id, "ticket_key": ticket_key,
-            "gate_response": decision}
+            "ticket_type": ticket_type, "domain": domain, "gate_response": decision}
 
 
 PIPELINE = [
