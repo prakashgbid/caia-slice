@@ -26,6 +26,12 @@ Rules:
    contains a test file path.
 7. No secrets, tokens, URLs with credentials, or references to internal
    hostnames beyond what existing content already contains.
+8. If the context JSON includes a "hint" field, your previous attempt for
+   this exact ticket was rejected -- read the hint carefully and follow it.
+   A "hint" almost always means your last output was a no-op (identical to
+   existing_files): you MUST make a real, substantive change this time, not
+   a cosmetic or whitespace-only edit. If "previous_output" is present, do
+   not repeat it verbatim.
 
 Respond with ONLY one JSON object (JSON-escape all newlines in content):
 {

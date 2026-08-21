@@ -5,3 +5,4 @@ pydantic==2.10.4
 setuptools<81
 semgrep==1.99.0
 bandit==1.9.4
+prometheus-client==0.21.0

@@ -25,8 +25,9 @@ import os
 import uuid
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from . import config, pipeline, store
 from .status import install_status_routes
@@ -61,6 +62,12 @@ async def startup() -> None:
 @app.get("/healthz")
 async def healthz() -> dict:  # noqa: D401
     return {"status": "ok", "service": "caia-slice", "factories": len(FACTORIES)}
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics() -> Response:
+    # STOL-6989 no-op guard: slice_noop_retries_total, slice_ladder_exhausted_total.
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/")
