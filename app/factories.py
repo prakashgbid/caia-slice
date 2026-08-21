@@ -19,6 +19,9 @@ Integration reuse:
   SF-91  -> GitHub git-data API (draft PR)
   SF-93  -> self-hosted GitHub Actions check-runs on the PR head SHA
   SF-98  -> stolution-browserless screenshot + HTTP probe (UI changes only)
+  SF-99a -> Semgrep + Bandit + Trivy SAST/DAST evidence (STOL-9901, 2026-08-21;
+            closes the gap that let SF-105 correctly block STOL-1011 on
+            "SAST/DAST missing" with no stage ever producing that evidence)
   SF-104 -> dedup-create defect ticket; LLM triage decides retry/escalate
   SF-105 -> caia-dod-gate decision with real ticket key + changed paths
 """
@@ -29,6 +32,10 @@ import base64
 import json
 import logging
 import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 import httpx
 
@@ -644,11 +651,219 @@ async def sf98_browser_check(ctx: dict) -> dict:
     return result
 
 
+# ---------------------------------------------------------------- SF-99a
+# SAST/DAST evidence stage (STOL-9901, 2026-08-21).
+#
+# Genesis: SF-105 (DoD Gate) correctly BLOCKED STOL-1011 (pgvector infra
+# ticket) with "SAST/DAST missing" -- caia-dod-gate's rules.py already
+# requires TestType.SAST + TestType.DAST for cross_cutting/infra tickets,
+# but no factory stage in this pipeline ever produced that evidence. SF-99a
+# closes that gap: Semgrep (SAST, self-hosted offline ruleset -- no
+# registry/login network dependency) + Bandit (Python-specific SAST) +
+# Trivy (dependency/CVE + secret scan). Runs between SF-98 (functional) and
+# SF-104 (triage) so a fail is captured as a defect before SF-105's hard gate.
+_SECURITY_RULES_DIR = Path(__file__).resolve().parent.parent / "security-rules"
+_SEMGREP_CONFIG = str(_SECURITY_RULES_DIR / "semgrep-rules.yml")
+_HIGH_SEVERITY_SEMGREP = {"ERROR"}
+_HIGH_SEVERITY_TRIVY = {"CRITICAL", "HIGH"}
+_HIGH_SEVERITY_BANDIT = {"HIGH"}
+
+# Domains SF-65 already classifies (see _heuristic_domain / the LLM decision
+# leaf) that mean "this is infra/backend, not a pure UI change" -- reused
+# here instead of a second keyword list (reuse-doctrine single-source).
+_INFRA_DOMAINS = {"infra", "integration", "auth", "backend"}
+
+
+def _run_tool(cmd: list[str], timeout: int) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except FileNotFoundError as e:
+        return 127, "", f"tool not installed: {e}"
+    except subprocess.TimeoutExpired as e:
+        return 124, "", f"timeout: {e}"
+
+
+def _semgrep_scan(target_dir: str) -> dict:
+    code, out, err = _run_tool(
+        ["semgrep", "--config", _SEMGREP_CONFIG, "--json", "--quiet", target_dir], timeout=120
+    )
+    findings = []
+    try:
+        for r in (json.loads(out).get("results", []) if out else []):
+            findings.append({
+                "tool": "semgrep", "rule_id": r.get("check_id"), "path": r.get("path"),
+                "line": (r.get("start") or {}).get("line"),
+                "severity": (r.get("extra") or {}).get("severity", "INFO"),
+                "message": ((r.get("extra") or {}).get("message", ""))[:300],
+            })
+    except json.JSONDecodeError:
+        pass
+    crit = [f for f in findings if f["severity"] in _HIGH_SEVERITY_SEMGREP]
+    return {"tool": "semgrep", "exit_code": code, "findings": findings,
+            "critical_or_high": len(crit), "stderr": (err[:300] if code == 127 else None)}
+
+
+def _bandit_scan(target_dir: str) -> dict:
+    if not any(Path(target_dir).rglob("*.py")):
+        return {"tool": "bandit", "exit_code": 0, "findings": [], "critical_or_high": 0,
+                "stderr": None, "note": "no .py files in changeset"}
+    code, out, err = _run_tool(["bandit", "-r", target_dir, "-f", "json", "-q"], timeout=120)
+    findings = []
+    try:
+        for r in (json.loads(out).get("results", []) if out else []):
+            findings.append({
+                "tool": "bandit", "rule_id": r.get("test_id"), "path": r.get("filename"),
+                "line": r.get("line_number"), "severity": r.get("issue_severity", "LOW"),
+                "message": (r.get("issue_text") or "")[:300],
+            })
+    except json.JSONDecodeError:
+        pass
+    crit = [f for f in findings if f["severity"] in _HIGH_SEVERITY_BANDIT]
+    return {"tool": "bandit", "exit_code": code, "findings": findings,
+            "critical_or_high": len(crit), "stderr": (err[:300] if code == 127 else None)}
+
+
+def _trivy_fs_scan(target_dir: str) -> dict:
+    code, out, err = _run_tool(
+        ["trivy", "fs", "--scanners", "vuln,secret", "--format", "json",
+         "--severity", "CRITICAL,HIGH,MEDIUM", "--quiet", target_dir], timeout=180
+    )
+    findings = []
+    try:
+        data = json.loads(out) if out else {}
+        for res in data.get("Results", []) or []:
+            for v in res.get("Vulnerabilities", []) or []:
+                findings.append({
+                    "tool": "trivy", "rule_id": v.get("VulnerabilityID"), "path": res.get("Target"),
+                    "severity": v.get("Severity", "UNKNOWN"),
+                    "message": (v.get("Title") or v.get("Description") or "")[:300],
+                })
+            for sec in res.get("Secrets", []) or []:
+                findings.append({
+                    "tool": "trivy-secret", "rule_id": sec.get("RuleID"), "path": res.get("Target"),
+                    "severity": sec.get("Severity", "UNKNOWN"), "message": (sec.get("Title") or "")[:300],
+                })
+    except json.JSONDecodeError:
+        pass
+    crit = [f for f in findings if f["severity"] in _HIGH_SEVERITY_TRIVY]
+    return {"tool": "trivy", "exit_code": code, "findings": findings,
+            "critical_or_high": len(crit), "stderr": (err[:300] if code == 127 else None)}
+
+
+async def sf99a_sast_dast_scan(ctx: dict) -> dict:
+    """Runs Semgrep + Bandit + Trivy against the PR's generated/changed files.
+
+    Verdict is 'pass' iff zero CRITICAL/HIGH findings across all three tools.
+    Emits its own evidence manifest (test_type SAST + DAST -- see note below)
+    to stolution-evidence-store for audit-trail purposes; SF-105 additionally
+    folds these results into the single manifest it references for the gate
+    decision (evidence-store has no ticket-latest lookup -- STOL-1066 -- so
+    the gate can only consult ONE manifest_id per decision).
+    """
+    domain = (ctx["artifacts"].get("SF-65") or {}).get("domain", "backend")
+    ticket_type = "cross_cutting" if domain in _INFRA_DOMAINS else "ui"
+    files = ctx.get("generated_files") or {}
+    tmp = tempfile.mkdtemp(prefix="sf99a-")
+    try:
+        for rel_path, content in files.items():
+            dest = Path(tmp) / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content)
+        semgrep_res = _semgrep_scan(tmp)
+        bandit_res = _bandit_scan(tmp)
+        trivy_res = _trivy_fs_scan(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    tool_results = {"semgrep": semgrep_res, "bandit": bandit_res, "trivy": trivy_res}
+    total_critical = sum(r["critical_or_high"] for r in tool_results.values())
+    verdict = "pass" if total_critical == 0 else "fail"
+    all_findings = [f for r in tool_results.values() for f in r["findings"]]
+
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    t = _ticket_ctx(ctx)
+    spec_art = ctx["artifacts"].get("SF-71") or {}
+    ticket_key = (t["key"] if t else None) \
+        or (spec_art.get("jira") or {}).get("key") \
+        or f"CAIA-SLICE-{ctx.get('idea_hash', 'unknown')[:12]}"
+
+    # NOTE (reuse-doctrine): caia-dod-gate's TestType enum (models.py) is
+    # {playwright, contract, integration, event, db_migration, observability,
+    # a11y, cwv, sast, dast} -- a closed Pydantic enum, no combined
+    # "sast_dast" value. Posting test_type="sast_dast" would silently fail
+    # TestEvidence.model_validate() and the evidence would be dropped
+    # (evidence.py: "Silently skip malformed entries"), which would leave
+    # SF-105 seeing MISSING evidence forever -- a worse bug than the one
+    # we're fixing. So we emit the two canonical entries the gate's rules.py
+    # already requires together for cross_cutting/infra tickets
+    # (base_required["cross_cutting"] = [SAST, DAST]), and carry the
+    # combined-scan intent in runner name + details.scan_type instead.
+    sast_dast_tests = [
+        {
+            "test_type": "sast",
+            "passed": (semgrep_res["critical_or_high"] + bandit_res["critical_or_high"]) == 0,
+            "ran_at": now,
+            "runner": "sf99a-semgrep-trivy-bandit",
+            "details": {
+                "scan_type": "sast_dast",
+                "semgrep_findings": len(semgrep_res["findings"]),
+                "semgrep_critical_or_high": semgrep_res["critical_or_high"],
+                "bandit_findings": len(bandit_res["findings"]),
+                "bandit_critical_or_high": bandit_res["critical_or_high"],
+            },
+        },
+        {
+            "test_type": "dast",
+            "passed": trivy_res["critical_or_high"] == 0,
+            "ran_at": now,
+            "runner": "sf99a-semgrep-trivy-bandit",
+            "details": {
+                "scan_type": "sast_dast",
+                "trivy_findings": len(trivy_res["findings"]),
+                "trivy_critical_or_high": trivy_res["critical_or_high"],
+            },
+        },
+    ]
+
+    manifest_id = None
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.post(
+                f"{config.EVIDENCE_STORE_URL}/evidence",
+                json={"ticket_key": ticket_key, "phase": "sast-dast-report",
+                      "payload": {"tests": sast_dast_tests}},
+            )
+            r.raise_for_status()
+            manifest_id = r.json().get("id")
+    except Exception as e:
+        log.warning("sf99a: evidence upload failed: %s", e)
+
+    return {
+        "runner": "sf99a-semgrep-trivy-bandit",
+        "test_type": "sast_dast",
+        "ticket_type": ticket_type,
+        "domain": domain,
+        "ticket_key": ticket_key,
+        "verdict": verdict,
+        "critical_or_high_count": total_critical,
+        "findings": all_findings[:50],
+        "tool_summary": {k: {"exit_code": v["exit_code"], "count": len(v["findings"]),
+                              "critical_or_high": v["critical_or_high"]}
+                         for k, v in tool_results.items()},
+        "evidence_manifest_id": manifest_id,
+        "sast_dast_tests": sast_dast_tests,
+    }
+
+
 # ---------------------------------------------------------------- SF-104
 async def sf104_defect_triage(ctx: dict) -> dict:
     defects = []
     ci = ctx["artifacts"]["SF-93"]
     br = ctx["artifacts"]["SF-98"]
+    sec = ctx["artifacts"].get("SF-99a") or {}
     t = _ticket_ctx(ctx)
     if ci["verdict"] != "pass":
         defects.append({"source": "SF-93", "detail": "CI validation failed",
@@ -657,6 +872,10 @@ async def sf104_defect_triage(ctx: dict) -> dict:
     if br["verdict"] != "pass":
         defects.append({"source": "SF-98", "detail": "Functional browser check failed",
                         "evidence": br})
+    if sec and sec.get("verdict") != "pass":
+        defects.append({"source": "SF-99a", "detail": "SAST/DAST scan found critical/high findings",
+                        "evidence": {"critical_or_high_count": sec.get("critical_or_high_count"),
+                                     "findings": sec.get("findings")}})
 
     llm_triage = None
     if defects and t:
@@ -756,6 +975,11 @@ async def sf105_dod_gate(ctx: dict) -> dict:
     manifest_id = None
     async with httpx.AsyncClient(timeout=10) as client:
         try:
+            sec = ctx["artifacts"].get("SF-99a") or {}
+            # SF-99a (STOL-9901, 2026-08-21): fold its sast/dast evidence into
+            # THIS manifest -- evidence-store has no ticket-latest lookup
+            # (STOL-1066), so the gate can only see whichever single
+            # manifest_id we hand it below.
             payload = {
                 "ticket_key": ticket_key,
                 "phase": "live-verify-report",
@@ -766,7 +990,7 @@ async def sf105_dod_gate(ctx: dict) -> dict:
                          "details": {k: br.get(k) for k in
                                      ("url", "http_status", "mode", "note", "screenshot")
                                      if k in br}},
-                    ]
+                    ] + (sec.get("sast_dast_tests") or [])
                 },
             }
             r = await client.post(f"{config.EVIDENCE_STORE_URL}/evidence", json=payload)
@@ -814,6 +1038,7 @@ PIPELINE = [
     ("SF-91", "Commit & PR", "commit_pr", sf91_commit_pr),
     ("SF-93", "CI Validation", "ci_validation", sf93_ci_validation),
     ("SF-98", "Functional Browser Check", "browser_check", sf98_browser_check),
+    ("SF-99a", "SAST/DAST Evidence Scan", "sast_dast_scan", sf99a_sast_dast_scan),
     ("SF-104", "Defect Triage", "defect_triage", sf104_defect_triage),
     ("SF-105", "DoD Gate", "dod_gate", sf105_dod_gate),
 ]

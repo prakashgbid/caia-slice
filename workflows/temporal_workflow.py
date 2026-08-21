@@ -1,7 +1,8 @@
 """Temporal workflow definition for the CAIA thin vertical slice (STOL-1036).
 
 This is the canonical CP-02 orchestration contract for the 9-factory chain
-SF-00 → SF-06 → SF-65 → SF-71 → SF-82 → SF-91 → SF-93 → SF-98 → SF-104.
+SF-00 → SF-06 → SF-65 → SF-71 → SF-82 → SF-91 → SF-93 → SF-98 → SF-99a → SF-104.
+(SF-99a SAST/DAST evidence stage added 2026-08-21, STOL-9901.)
 
 The in-service orchestrator (app/pipeline.py) mirrors this definition 1:1 and
 serves as the executing engine until the kernel's Temporal cluster (Epic 1 /
@@ -48,11 +49,12 @@ class CaiaThinSliceWorkflow:
                      "artifacts": {}, "events": {}}
         parent_event = None
         order = ["SF-00", "SF-06", "SF-65", "SF-71", "SF-82", "SF-91", "SF-93",
-                 "SF-98", "SF-104"]
+                 "SF-98", "SF-99a", "SF-104"]
         kinds = {"SF-00": "vision", "SF-06": "feasibility", "SF-65": "bounded_contexts",
                  "SF-71": "component_spec", "SF-82": "implementation",
                  "SF-91": "commit_pr", "SF-93": "ci_validation",
-                 "SF-98": "browser_check", "SF-104": "defect_triage"}
+                 "SF-98": "browser_check", "SF-99a": "sast_dast_scan",
+                 "SF-104": "defect_triage"}
 
         for factory in order:
             result = await workflow.execute_activity(

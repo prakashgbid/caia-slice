@@ -1,0 +1,63 @@
+# SF-99a Semgrep ruleset (STOL-1036 follow-up, added 2026-08-21).
+#
+# Self-hosted, offline ruleset (no Semgrep Registry / `--config=auto` network
+# dependency, no login requirement) so SAST scans stay deterministic and
+# zero-recurring-cost. Covers the highest-signal secret/injection/eval
+# patterns across the TS/TSX + Python surface the factory generates and the
+# infra/backend surface control-plane apps touch.
+rules:
+  - id: caia-hardcoded-secret
+    languages: [javascript, typescript, python]
+    severity: ERROR
+    message: >-
+      Hardcoded credential-looking literal (api key / secret / password /
+      token). Violates all-credentials-in-vault — fetch at runtime instead.
+    patterns:
+      - pattern-regex: '(?i)(api[_-]?key|secret|password|passwd|token)\s*[:=]\s*["\''][A-Za-z0-9_\-]{12,}["\'']'
+    metadata:
+      category: security
+      cwe: "CWE-798: Use of Hard-coded Credentials"
+
+  - id: caia-js-eval-usage
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Use of eval()/new Function() on dynamic input is a code-injection risk."
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: new Function(...)
+    metadata:
+      category: security
+      cwe: "CWE-95: Eval Injection"
+
+  - id: caia-py-eval-exec-usage
+    languages: [python]
+    severity: ERROR
+    message: "Use of eval()/exec() on dynamic input is a code-injection risk."
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+    metadata:
+      category: security
+      cwe: "CWE-95: Eval Injection"
+
+  - id: caia-dangerouslysetinnerhtml
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "dangerouslySetInnerHTML without sanitization is an XSS risk."
+    patterns:
+      - pattern: <$EL dangerouslySetInnerHTML={...} />
+    metadata:
+      category: security
+      cwe: "CWE-79: XSS"
+
+  - id: caia-shell-true
+    languages: [python]
+    severity: ERROR
+    message: "subprocess call with shell=True on non-literal input is a command-injection risk."
+    patterns:
+      - pattern: subprocess.$FUNC(..., shell=True, ...)
+    metadata:
+      category: security
+      cwe: "CWE-78: OS Command Injection"

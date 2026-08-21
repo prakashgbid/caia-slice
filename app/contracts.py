@@ -37,6 +37,7 @@ FACTORIES = [
     ("SF-91", "Commit & PR", "commit_pr"),
     ("SF-93", "CI Validation", "ci_validation"),
     ("SF-98", "Functional Browser Check", "browser_check"),
+    ("SF-99a", "SAST/DAST Evidence Scan", "sast_dast_scan"),
     ("SF-104", "Defect Triage", "defect_triage"),
     ("SF-105", "DoD Gate", "dod_gate"),
 ]
@@ -50,6 +51,7 @@ SOURCE_SLUGS = {
     "SF-91": "sf-91-commit-pr",
     "SF-93": "sf-93-ci-validation",
     "SF-98": "sf-98-functional-browser-check",
+    "SF-99a": "sf-99a-sast-dast-scan",
     "SF-104": "sf-104-defect-triage",
     "SF-105": "sf-105-dod-gate",
 }
