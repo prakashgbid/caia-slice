@@ -24,6 +24,53 @@ from .contracts import artifact_hash
 log = logging.getLogger("caia.factories")
 
 
+# ------------------------------------------------------------------- STOL-6799 Layer 3
+# Sliding-window persistent rate limiter for Jira story creation.
+# Bulkhead against any bug that re-triggers SF-71 repeatedly.
+import os as _os
+import time as _time
+import json as _json
+from pathlib import Path as _Path
+_RATE_LOG = _Path(_os.environ.get("SLICE_CREATION_RATE_LOG", "/data/creation_rate.jsonl"))
+_RATE_MAX_PER_HOUR = int(_os.environ.get("SLICE_CREATION_MAX_PER_HOUR", "20"))
+
+
+def _rate_limit_or_raise():
+    """Read the rolling window, prune old entries, append now, save.
+
+    Raises FactoryError on breach. Idempotent under crash: worst case one
+    creation is not recorded and the limiter briefly under-counts — never
+    over-counts (safer to over-limit than under-limit)."""
+    now = _time.time()
+    entries: list[float] = []
+    try:
+        if _RATE_LOG.exists():
+            for line in _RATE_LOG.read_text().splitlines():
+                try:
+                    t = float(_json.loads(line).get("t", 0))
+                    if now - t < 3600:
+                        entries.append(t)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    if len(entries) >= _RATE_MAX_PER_HOUR:
+        raise FactoryError(
+            f"STOL-6799 rate-limit tripped: {len(entries)} tickets created in last hour "
+            f"(cap={_RATE_MAX_PER_HOUR}). Halting SF-71 to prevent runaway loop."
+        )
+    entries.append(now)
+    try:
+        _RATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with _RATE_LOG.open("w") as f:
+            for t in entries:
+                f.write(_json.dumps({"t": t}) + "\n")
+    except Exception as e:
+        log.warning("rate-limit persist failed: %s (proceeding, in-memory only)", e)
+
+
+
+
 class FactoryError(Exception):
     pass
 
@@ -67,10 +114,17 @@ async def sf71_component_spec(ctx: dict) -> dict:
         # idea hash in the summary) before asking the serializer to create one.
         reused = None
         if config.ATLASSIAN_EMAIL and config.ATLASSIAN_API_TOKEN:
+            # STOL-6799 Layer 2: dedup by COMPONENT + context, not run-hash,
+            # so N reruns for the same target FeaturedCategoryBadge (etc.)
+            # collapse onto ONE ticket instead of N.
+            comp_q = f'"Implement {spec["component"]} ({spec["context"]} context)"'
             jql = (
                 f'project = {config.JIRA_PROJECT} AND labels = caia AND '
                 f'issuetype = Story AND '
-                f'summary ~ "\\"CAIA slice {ctx["idea_hash"]}\\"" ORDER BY created DESC'
+                f'labels != "runaway-loop-cleanup" AND '
+                f'statusCategory != Done AND '
+                f'summary ~ {comp_q} '
+                f'ORDER BY created ASC'
             )
             sr = await client.get(
                 "https://thivaan.atlassian.net/rest/api/3/search/jql",
@@ -86,6 +140,7 @@ async def sf71_component_spec(ctx: dict) -> dict:
                             "Idempotent rerun — story already exists for this idea hash."}
             return spec
 
+        _rate_limit_or_raise()  # STOL-6799 Layer 3 bulkhead
         payload = {
             "proposed_ticket": {
                 "project_key": config.JIRA_PROJECT,
