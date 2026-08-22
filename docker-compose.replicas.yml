@@ -1,0 +1,60 @@
+# caia-slice 5-replica set (CAIA-XXXX, 2026-08-21) — reference/documentation
+# manifest for the running topology. Actual deploys use deploy.sh in a loop
+# (see deploy-replicas.sh) because secrets are resolved ON-BOX at deploy time
+# from Vault/k8s ([[all-credentials-in-vault]]) and docker-compose has no
+# equivalent secret-resolution hook without baking values into a committed
+# .env file. This file documents port/volume/network topology for operators.
+#
+# NOTE: ports 8100-8103 were NOT available (agent-worker-0..3 already publish
+# 127.0.0.1:8100-8103->8000/tcp). Replica ports are 8099 (primary, unchanged)
+# + 8399-8402 for replicas 1-4.
+version: "3.8"
+services:
+  caia-slice-0:
+    image: stolution-caia-slice:0.7.0-replicas
+    container_name: stolution-caia-slice
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: "8099"
+    volumes:
+      - ${HOME}/caia-slice-data:/data
+  caia-slice-1:
+    image: stolution-caia-slice:0.7.0-replicas
+    container_name: stolution-caia-slice-1
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: "8399"
+    volumes:
+      - ${HOME}/caia-slice-data-1:/data
+  caia-slice-2:
+    image: stolution-caia-slice:0.7.0-replicas
+    container_name: stolution-caia-slice-2
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: "8400"
+    volumes:
+      - ${HOME}/caia-slice-data-2:/data
+  caia-slice-3:
+    image: stolution-caia-slice:0.7.0-replicas
+    container_name: stolution-caia-slice-3
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: "8401"
+    volumes:
+      - ${HOME}/caia-slice-data-3:/data
+  caia-slice-4:
+    image: stolution-caia-slice:0.7.0-replicas
+    container_name: stolution-caia-slice-4
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: "8402"
+    volumes:
+      - ${HOME}/caia-slice-data-4:/data
+# All other env vars (GITHUB_TOKEN, CAIA_LITELLM_*, CAIA_BROWSERLESS_TOKEN,
+# etc.) are injected by deploy-replicas.sh at `docker run` time, not here,
+# to keep secrets out of any file on disk.

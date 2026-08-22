@@ -14,7 +14,7 @@ git clone https://github.com/prakashgbid/caia-slice
 cd caia-slice
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-pytest tests/ -q
+pytest tests/ --ignore=tests/test_e2e.py -q
 ```
 
 ## Running locally

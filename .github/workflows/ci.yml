@@ -29,4 +29,4 @@ jobs:
         run: ruff check .
 
       - name: Test (mocked stages only — test_e2e.py needs a live deployment)
-        run: pytest tests/test_ticket_mode.py tests/test_noop_guard.py -q --cov=app --cov-report=term-missing
+        run: pytest tests/ --ignore=tests/test_e2e.py -q --cov=app --cov-report=term-missing

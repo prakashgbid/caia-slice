@@ -28,15 +28,23 @@ from . import metrics
 log = logging.getLogger("caia.slice.llm")
 
 # Live LiteLLM aliases (see litellm-config ConfigMap, namespace stolution-ai).
+# 2026-08-22 SF-82 stabilization (STOL-6989 follow-up):
+#   * REMOVED  openrouter-gpt-oss-free -- OpenRouter migrated it to paid-only
+#              (returns 404 "This model is unavailable for free. The paid
+#              version is available now - use this slug instead:
+#              openai/gpt-oss-20b"). Kept as a rung it wasted every call.
+#   * ADDED    openrouter-gemma-free   -- proven $0 + <2s on smoke tests.
+#   * ORDER    proven-reliable models first, transiently-429-prone last
+#              among the free tier, before paid Sonnet fallback.
 FREE_LADDER = [
-    "openrouter-gpt-oss-free",
-    "openrouter-glm-free",
     "openrouter-nemotron-super-free",
+    "openrouter-gemma-free",
+    "openrouter-glm-free",
 ]
 CODE_LADDER = [
-    "openrouter-glm-free",
-    "openrouter-gpt-oss-free",
     "openrouter-nemotron-super-free",
+    "openrouter-gemma-free",
+    "openrouter-glm-free",
     "claude-sonnet-4",  # paid last resort, authorized by STOL-6989 brief
 ]
 

@@ -52,6 +52,8 @@ hand-written instead; the LiteLLM proxy outage is worth a follow-up.)*
 | SF-104 | Defect Triage | `defect_triage` |
 | SF-105 | DoD Gate | `dod_gate` |
 
+Each stage has a stabilization contract doc in [`docs/`](docs/) (`SF-00.md` .. `SF-105.md`) covering its inputs, outputs, and evidence requirements.
+
 Defined once in `app/contracts.py::FACTORIES` and executed in that order by
 `app/pipeline.py::run_pipeline` (an in-service durable orchestrator with
 per-step persistence, SSE fan-out, and kill-switch support). The same step
@@ -152,7 +154,7 @@ git clone https://github.com/prakashgbid/caia-slice
 cd caia-slice
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-pytest tests/test_ticket_mode.py tests/test_noop_guard.py -q
+pytest tests/ --ignore=tests/test_e2e.py -q
 ```
 
 `tests/test_e2e.py` is a live-service proof, not part of CI's default run —

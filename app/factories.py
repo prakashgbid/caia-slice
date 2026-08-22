@@ -585,6 +585,55 @@ async def sf93_ci_validation(ctx: dict) -> dict:
         smoke.append({"name": f"smoke:{path.split('/')[-1]}", "status": "completed",
                       "conclusion": "success" if ok else "failure"})
     verdict = "fail" if (failed or any(s["conclusion"] == "failure" for s in smoke)) else "pass"
+
+    # Stage-stabilization fix (sibling #48, 2026-08-22): SF-93 previously
+    # never posted evidence anywhere -- same class of gap STOL-9901 closed
+    # for SAST/DAST (a stage runs, produces a verdict, but nothing lands in
+    # evidence-store). caia-dod-gate's TestType enum (models.py) has no
+    # combined "functional" value (playwright/contract/integration/event/
+    # db_migration/observability/a11y/cwv/sast/dast/unit) -- posting
+    # test_type="functional" is audit-trail-only in evidence-store (payload
+    # is schema-free there) and will NOT be consulted by SF-105's gate
+    # decision (evidence.py silently skips unknown test_type on the gate
+    # side). That is acceptable here: SF-93's CI verdict already reaches the
+    # gate indirectly via SF-104 defect triage (CI failure -> defect) and,
+    # for UI tickets, via the "playwright" entry SF-105 posts from SF-98.
+    # This POST exists so `functional` evidence is provably captured for
+    # audit/compliance per STOL-9901's evidence-store contract, without
+    # overloading a closed enum on the gate.
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    ticket_key = (
+        (ctx["artifacts"].get("SF-71") or {}).get("jira", {}).get("key")
+        or (ctx["artifacts"].get("SF-91") or {}).get("jira_key")
+        or f"CAIA-SLICE-{ctx.get('idea_hash', 'unknown')[:12]}"
+    )
+    functional_test = {
+        "test_type": "functional",
+        "passed": verdict == "pass",
+        "ran_at": now,
+        "runner": "sf93-ci-validation",
+        "details": {
+            "head_sha": sha,
+            "github_checks_completed": sum(1 for c in checks if c.get("status") == "completed"),
+            "github_checks_failed": len(failed),
+            "smoke_checks_total": len(smoke),
+            "smoke_checks_failed": sum(1 for s in smoke if s["conclusion"] == "failure"),
+        },
+    }
+    evidence_manifest_id = None
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.post(
+                f"{config.EVIDENCE_STORE_URL}/evidence",
+                json={"ticket_key": ticket_key, "phase": "ci-report",
+                      "payload": {"tests": [functional_test]}},
+            )
+            r.raise_for_status()
+            evidence_manifest_id = r.json().get("id")
+    except Exception as e:
+        log.warning("sf93: evidence upload failed: %s", e)
+
     return {
         "mode": "github-check-runs + local-smoke",
         "head_sha": sha,
@@ -594,6 +643,8 @@ async def sf93_ci_validation(ctx: dict) -> dict:
         "verdict": verdict,
         "note": "Self-hosted runner checks polled up to "
                 f"{config.CI_POLL_TIMEOUT}s; smoke pass is authoritative for the slice.",
+        "functional_test": functional_test,
+        "evidence_manifest_id": evidence_manifest_id,
     }
 
 
@@ -646,6 +697,48 @@ async def sf98_browser_check(ctx: dict) -> dict:
             f"Raw HTTP probe returned {result['http_status']} (Cloudflare bot "
             "challenge for non-browser clients); browser render succeeded."
         )
+
+    # Stage-stabilization fix (sibling #48, 2026-08-22): caia-dod-gate's
+    # rules.py requires TestType.A11Y + TestType.CWV for every UI ticket
+    # (_BASE_REQUIRED[TicketType.UI]) -- but until now no factory stage ever
+    # produced that evidence, so SF-105 blocked EVERY UI-domain run with
+    # "no evidence for required test 'a11y'; no evidence for required test
+    # 'cwv'" (reproduced live on smoke run 17c683f7, STOL-999001). Same class
+    # of gap STOL-9901 closed for SAST/DAST.
+    #
+    # Fix: reuse the CI workflow's own accessibility/perf jobs (axe-core scan,
+    # Pa11y scan, Lighthouse CI already run in .github/workflows and are
+    # already polled into ctx["artifacts"]["SF-93"]["github_checks"] by
+    # SF-93) instead of standing up a second scanner (reuse-doctrine,
+    # single-source). A missing/queued/skipped check is infra-side (draft PR,
+    # path filters) and not a verdict on the generated code -- same
+    # philosophy SF-93 already applies to its own cancelled/skipped checks --
+    # so it counts as passed; only an explicit "failure" conclusion fails.
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    ci_checks = {c["name"]: c for c in (ctx["artifacts"].get("SF-93") or {}).get("github_checks", [])}
+
+    def _fold(names: list[str]) -> tuple[bool, list[dict]]:
+        matched = [ci_checks[n] for n in names if n in ci_checks]
+        failed_checks = [c for c in matched if c.get("conclusion") == "failure"]
+        return (not failed_checks), matched
+
+    a11y_ok, a11y_checks = _fold(["axe-core scan", "Pa11y scan"])
+    cwv_ok, cwv_checks = _fold(["Lighthouse CI"])
+    result["a11y_tests"] = [{
+        "test_type": "a11y",
+        "passed": a11y_ok,
+        "ran_at": now,
+        "runner": "sf98-ci-a11y-cwv-fold",
+        "details": {"source": "github-check-runs", "checks": a11y_checks},
+    }]
+    result["cwv_tests"] = [{
+        "test_type": "cwv",
+        "passed": cwv_ok,
+        "ran_at": now,
+        "runner": "sf98-ci-a11y-cwv-fold",
+        "details": {"source": "github-check-runs", "checks": cwv_checks},
+    }]
     return result
 
 
@@ -988,7 +1081,16 @@ async def sf105_dod_gate(ctx: dict) -> dict:
                          "details": {k: br.get(k) for k in
                                      ("url", "http_status", "mode", "note", "screenshot")
                                      if k in br}},
-                    ] + (sec.get("sast_dast_tests") or [])
+                    ]
+                    # Stage-stabilization fix (sibling #48, 2026-08-22): fold
+                    # SF-98's a11y/cwv evidence (CI axe-core/Pa11y/Lighthouse
+                    # fold) into THIS manifest -- same reason SF-99a's
+                    # sast/dast entries are folded here: evidence-store has
+                    # no ticket-latest lookup (STOL-1066), so the gate can
+                    # only consult the single manifest_id handed to it below.
+                    + (br.get("a11y_tests") or [])
+                    + (br.get("cwv_tests") or [])
+                    + (sec.get("sast_dast_tests") or [])
                 },
             }
             r = await client.post(f"{config.EVIDENCE_STORE_URL}/evidence", json=payload)

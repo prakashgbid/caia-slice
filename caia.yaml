@@ -1,0 +1,13 @@
+# CAIA component manifest — consumed by .github/workflows/dod-gate.yml
+# (control-plane apps get gate-run unit/integration evidence instead of
+# factory SAST/DAST evidence; see STOL-1065 / STOL-1181).
+name: caia-slice
+type: control-plane
+description: Thin vertical slice factory executor (SF-00..SF-105 pipeline)
+owner: caia
+ports:
+  - 8099   # primary
+  - 8399   # replica 1
+  - 8400   # replica 2
+  - 8401   # replica 3
+  - 8402   # replica 4

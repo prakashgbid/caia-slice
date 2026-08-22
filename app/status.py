@@ -20,8 +20,9 @@ VERSION = "1.0.0"
 
 # service_id -> {name, url, method, headers, timeout_s}
 BROWSERLESS_TOKEN = os.environ.get("CAIA_BROWSERLESS_TOKEN", "")
+_SELF_PORT = os.environ.get("PORT", "8099")
 SERVICES = [
-    {"id": "caia-slice",              "name": "CAIA Slice",              "url": "http://127.0.0.1:8099/healthz"},
+    {"id": "caia-slice",              "name": "CAIA Slice",              "url": f"http://127.0.0.1:{_SELF_PORT}/healthz"},
     {"id": "caia-wizard-ui",          "name": "CAIA Wizard UI",          "url": "http://127.0.0.1:8191/",         "note": "nginx placeholder"},
     {"id": "caia-dod-gate",           "name": "DoD Gate",                "url": "http://127.0.0.1:9108/healthz"},
     {"id": "caia-context-compiler",   "name": "Context Compiler",        "url": "http://127.0.0.1:8190/"},
