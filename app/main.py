@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 from pydantic import BaseModel, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from . import config, pipeline, store
+from . import pipeline, store
 from .status import install_status_routes
 from .contracts import FACTORIES, idea_hash
 
