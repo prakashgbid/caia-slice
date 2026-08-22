@@ -6,3 +6,17 @@ setuptools<81
 semgrep==1.99.0
 bandit==1.9.4
 prometheus-client==0.21.0
+
+# CAIA OSS packages (stolution-reuse-doctrine: single-source, no copy-paste).
+# Actively wired in this service (app/llm.py — every SF-## LLM decision leaf
+# goes through this SDK's free-tier-first ladder + Kafka audit trail):
+caia-ai-decision-sdk @ git+https://github.com/prakashgbid/caia-ai-decision-sdk@v0.3.0
+# Available for future direct use (currently done with inline httpx/env-var
+# wiring in app/config.py, app/ticket.py, app/metrics.py — candidates for a
+# follow-up dependency-consolidation PR once each package's contract is
+# confirmed stable for this slice's read/write patterns):
+caia-jira-client @ git+https://github.com/prakashgbid/caia-jira-client@v0.1.0
+caia-vault-client @ git+https://github.com/prakashgbid/caia-vault-client@v0.1.0
+caia-metrics @ git+https://github.com/prakashgbid/caia-metrics@v0.1.0
+caia-health @ git+https://github.com/prakashgbid/caia-health@v0.1.0
+caia-safety @ git+https://github.com/prakashgbid/caia-safety@v0.3.0
